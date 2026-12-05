@@ -1,5 +1,7 @@
 "use client";
 
+import { submitWithDrWarning } from "@/lib/submitWithDrWarning";
+
 import { useState, useEffect } from "react";
 import { useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
@@ -173,7 +175,7 @@ export default function LedgerManagementClient({
                 throw new Error("Full pay requires paying the entire remaining amount");
             }
 
-            const res = await fetch("/api/bookings/pay", {
+            const res = await submitWithDrWarning("/api/bookings/pay", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -405,19 +407,23 @@ export default function LedgerManagementClient({
         setLoading(true);
         setError("");
         try {
-            const res = await fetch("/api/ledger", {
+            const res = await submitWithDrWarning("/api/ledger", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(formData),
             });
 
+            const data = await res.json();
             if (!res.ok) {
-                const data = await res.json();
                 throw new Error(data.error || "Failed to create ledger entry");
             }
 
-            setRefetchTrigger(prev => prev + 1);
-            setSuccessMessage("Entry saved successfully!");
+            if (data.pending) {
+                setSuccessMessage(data.message || "Payment submitted for cashier approval.");
+            } else {
+                setRefetchTrigger(prev => prev + 1);
+                setSuccessMessage("Entry saved successfully!");
+            }
             setShowForm(false);
         } catch (err) {
             setError(err.message);
@@ -795,7 +801,9 @@ export default function LedgerManagementClient({
                                     let running = initialBalance;
                                     return entries
                                         .slice()
-                                        .sort((a, b) => new Date(a.entryDate) - new Date(b.entryDate) || a.id - b.id)
+                                        .sort((a, b) => new Date(a.entryDate) - new Date(b.entryDate) ||
+                new Date(a.createdAt) - new Date(b.createdAt) ||
+                a.id - b.id)
                                         .map((entry) => {
                                             const preBalance = running;
                                             const debitAmt = entry.type === "DEBIT" ? parseFloat(entry.amount) : 0;
@@ -1217,7 +1225,7 @@ export default function LedgerManagementClient({
                         {formData.type === "DEBIT" && (
                             <Grid size={{ xs: 12 }}>
                                 <Alert severity="info" variant="outlined" sx={{ py: 0.5, borderRadius: 2 }}>
-                                    ℹ <b>Charge / Debit:</b> This will increase the customer's balance/debt.
+                                    ℹ <b>Charge / Debit:</b> This will increase the customer&apos;s balance/debt.
                                 </Alert>
                             </Grid>
                         )}

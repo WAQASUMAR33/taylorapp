@@ -1,5 +1,9 @@
 "use client";
 
+import { submitWithDrWarning } from "@/lib/submitWithDrWarning";
+
+import { ledgerAccountingDay, compareLedgerEntries } from "@/lib/ledgerChronology";
+
 import { useState, useRef, useEffect } from "react";
 import { useSession } from "next-auth/react";
 import { checkPermission } from "@/lib/permissions";
@@ -59,6 +63,7 @@ import {
     User,
     Users,
     BookText,
+    MessageCircle,
     Tag,
     Camera,
     X,
@@ -355,12 +360,13 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
         setAddLedgerError("");
 
         try {
-            const res = await fetch("/api/ledger", {
+            const res = await submitWithDrWarning("/api/ledger", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     customerId: addLedgerCustomer.id,
                     type: addLedgerType,
+                    paymentMethod: "CASH",
                     amount: parseFloat(addLedgerAmount),
                     description: addLedgerDescription.trim(),
                 }),
@@ -371,9 +377,23 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                 throw new Error(data.error || "Failed to create ledger entry.");
             }
 
-            setSuccessMessage("Ledger entry created successfully!");
+            setSuccessMessage(res.status === 202
+                ? "Payment submitted for cashier approval."
+                : "Ledger entry created successfully!");
             handleCloseAddLedger();
             setRefreshTrigger((prev) => prev + 1);
+
+            // HTTP 202 means staff payment is pending approval.
+            // Do not present it as a posted ledger transaction.
+            if (res.status !== 202 && ledgerCustomer?.id) {
+                try {
+                    await refreshCustomerLedger(ledgerCustomer);
+                } catch (refreshError) {
+                    setSuccessMessage(
+                        "Entry saved, but ledger refresh failed. Please reopen the ledger."
+                    );
+                }
+            }
         } catch (err) {
             setAddLedgerError(err.message || "Failed to save ledger entry.");
         } finally {
@@ -781,6 +801,15 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     ...formData,
+                    ...(Number(formData.accountCategoryId) === 364 ? {
+                        balance: undefined,
+                        openingBalances: isAdmin
+                            ? (formData.openingBalances || {})
+                            : undefined,
+                        openingBalanceReason: isAdmin
+                            ? formData.openingBalanceReason
+                            : undefined
+                    } : {}),
                     measurementMode,
                     image: imageUrl
                 }),
@@ -833,6 +862,7 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                 setSuccessMessage("Customer added successfully!");
             }
 
+            setRefreshTrigger(prev => prev + 1);
             setShowForm(false);
             resetForm();
         } catch (err) {
@@ -883,6 +913,9 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
             accountCategoryId: customer.accountCategoryId || (categories.length > 0 ? categories[0].id : null),
             notes: customer.notes || "",
             balance: customer.balance || 0,
+            branchBalances: customer.branchBalances || {},
+            openingBalances: {},
+            openingBalanceReason: "",
             image: customer.image || null,
         });
         setMeasurementMode(hasMeasNo ? "custom" : "auto");
@@ -952,11 +985,11 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
 
         // Calculate opening balance
         let openingBalance = 0;
-        const sortedAllEntries = ledgerEntries.slice().sort((a, b) => new Date(a.entryDate) - new Date(b.entryDate) || a.id - b.id);
+        const sortedAllEntries = ledgerEntries.slice().sort((a, b) => compareLedgerEntries(a, b));
 
         if (ledgerDateFrom) {
             sortedAllEntries.forEach(entry => {
-                const entryDay = entry.entryDate ? new Date(entry.entryDate).toISOString().split("T")[0] : "";
+                const entryDay = ledgerAccountingDay(entry.entryDate);
                 if (entryDay < ledgerDateFrom) {
                     const amt = parseFloat(entry.amount || 0);
                     if (entry.type === "DEBIT") openingBalance += amt;
@@ -967,17 +1000,24 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
 
         // Filter and sort for the active period
         const filtered = ledgerEntries.filter(entry => {
-            const entryDay = entry.entryDate ? new Date(entry.entryDate).toISOString().split("T")[0] : "";
+            const entryDay = ledgerAccountingDay(entry.entryDate);
             const matchesFrom = !ledgerDateFrom || entryDay >= ledgerDateFrom;
             const matchesTo = !ledgerDateTo || entryDay <= ledgerDateTo;
             return matchesFrom && matchesTo;
         });
-        const sortedFiltered = filtered.slice().sort((a, b) => new Date(a.entryDate) - new Date(b.entryDate) || a.id - b.id);
+        const sortedFiltered = filtered.slice().sort((a, b) => compareLedgerEntries(a, b));
 
         let running = openingBalance;
         const fmt = (n) => "Rs. " + Math.abs(n).toFixed(2) + (n > 0 ? " Cr" : n < 0 ? " Dr" : "");
         const fmtAmt = (n) => "Rs. " + n.toFixed(2);
-        const dateLabel = (d) => new Date(d).toLocaleDateString("en-PK", { day: "2-digit", month: "short", year: "numeric" });
+        const dateLabel = (d) => ledgerAccountingDay(d);
+        const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, c => ({
+            "&": "&amp;",
+            "<": "&lt;",
+            ">": "&gt;",
+            '"': "&quot;",
+            "'": "&#39;"
+        })[c]);
 
         let rowsHtml = "";
 
@@ -987,7 +1027,7 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                 <tr class="opening-row" style="background-color: #f1f5f9; font-style: italic; font-weight: bold;">
                     <td>—</td>
                     <td>${dateLabel(ledgerDateFrom)}</td>
-                    <td>Opening Balance (Brought Forward)</td>
+                    <td>—</td><td>Opening Balance (Brought Forward)</td>
                     <td class="amount">—</td>
                     <td class="amount">—</td>
                     <td class="amount ${openingBalance >= 0 ? "cr" : "dr"}">${fmt(openingBalance)}</td>
@@ -1000,18 +1040,33 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
             else running -= amt;
             const runLabel = fmt(running);
             const date = dateLabel(entry.entryDate);
+            const time = new Date(entry.createdAt).toLocaleString("en-PK", {
+                timeZone: "Asia/Karachi",
+                year: "numeric",
+                month: "2-digit",
+                day: "2-digit",
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: true
+            });
+            const branch = Number(entry.branchId) === 1
+                ? "Dinga"
+                : Number(entry.branchId) === 2
+                    ? "Kharian"
+                    : entry.branch?.name || "Unidentified";
             return `
                 <tr>
                     <td>${idx + 1}</td>
-                    <td>${date}</td>
-                    <td>${entry.description || "—"}</td>
+                    <td>${date}<br/><small>Entered: ${time}</small></td>
+                    <td>${escapeHtml(branch)}</td>
+                    <td>${escapeHtml(entry.description || "—")}</td>
                     <td class="amount">${entry.type === "DEBIT" ? fmtAmt(amt) : "—"}</td>
                     <td class="amount">${entry.type === "CREDIT" ? fmtAmt(amt) : "—"}</td>
                     <td class="amount ${running >= 0 ? "cr" : "dr"}">${runLabel}</td>
                 </tr>`;
         }).join("");
 
-        const printDate = new Date().toLocaleDateString("en-PK", { day: "2-digit", month: "long", year: "numeric" });
+        const printDate = new Date().toLocaleDateString("en-PK", { timeZone: "Asia/Karachi", day: "2-digit", month: "long", year: "numeric" });
         const totalDebit = sortedFiltered.reduce((s, e) => e.type === "DEBIT" ? s + parseFloat(e.amount || 0) : s, 0);
         const totalCredit = sortedFiltered.reduce((s, e) => e.type === "CREDIT" ? s + parseFloat(e.amount || 0) : s, 0);
         const finalBalance = running;
@@ -1034,7 +1089,7 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
 <html>
 <head>
 <meta charset="utf-8"/>
-<title>Account Ledger — ${ledgerCustomer.name}</title>
+<title>Account Ledger — ${escapeHtml(ledgerCustomer.name)}</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body { font-family: 'Arial', sans-serif; font-size: 12px; color: #1a1a1a; background: #fff; padding: 30px 36px; }
@@ -1087,7 +1142,7 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
 
   @media print {
     body { padding: 18px 24px; }
-    @page { size: A4; margin: 12mm; }
+    @page { size: A4 landscape; margin: 12mm; }
     tbody tr:hover td { background: inherit; }
   }
 </style>
@@ -1097,19 +1152,19 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
   <!-- PAGE HEADER -->
   <div class="page-header">
     <div class="brand" style="display: flex; align-items: center; gap: 12px;">
-      ${branchLogo ? `<img src="${branchLogo}" alt="Logo" style="height: 48px; max-width: 80px; object-fit: contain;" />` : ""}
+      ${branchLogo ? `<img src="${escapeHtml(branchLogo)}" alt="Logo" style="height: 48px; max-width: 80px; object-fit: contain;" />` : ""}
       <div>
-        <div class="shop-name">${branchName}</div>
-        <div class="shop-tagline">${branchTagline}</div>
+        <div class="shop-name">${escapeHtml(branchName)}</div>
+        <div class="shop-tagline">${escapeHtml(branchTagline)}</div>
       </div>
     </div>
     <div class="doc-title">
       <div class="doc-title-text">Account Ledger</div>
     </div>
     <div class="shop-contact">
-      <strong>${branchName}</strong><br/>
-      ${branchPhone ? `<span>📞 ${branchPhone}</span><br/>` : ""}
-      ${branchAddress ? `<span>📍 ${branchAddress}</span><br/>` : ""}
+      <strong>${escapeHtml(branchName)}</strong><br/>
+      ${branchPhone ? `<span>📞 ${escapeHtml(branchPhone)}</span><br/>` : ""}
+      ${branchAddress ? `<span>📍 ${escapeHtml(branchAddress)}</span><br/>` : ""}
       Print Date: ${printDate}
     </div>
   </div>
@@ -1118,12 +1173,12 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
   <div class="info-section">
     <div style="display:flex; gap:40px; flex:1;">
       <div class="info-block">
-        <div class="row"><span class="info-label">Customer</span><span class="info-value">${ledgerCustomer.name}</span></div>
-        ${ledgerCustomer.phone ? `<div class="row"><span class="info-label">Phone</span><span class="info-value">${ledgerCustomer.phone}</span></div>` : ""}
-        ${ledgerCustomer.address ? `<div class="row"><span class="info-label">Address</span><span class="info-value">${ledgerCustomer.address}</span></div>` : ""}
+        <div class="row"><span class="info-label">Customer</span><span class="info-value">${escapeHtml(ledgerCustomer.name)}</span></div>
+        ${ledgerCustomer.phone ? `<div class="row"><span class="info-label">Phone</span><span class="info-value">${escapeHtml(ledgerCustomer.phone)}</span></div>` : ""}
+        ${ledgerCustomer.address ? `<div class="row"><span class="info-label">Address</span><span class="info-value">${escapeHtml(ledgerCustomer.address)}</span></div>` : ""}
       </div>
       <div class="info-block">
-        ${ledgerCustomer.measurementNo ? `<div class="row"><span class="info-label">M. No</span><span class="info-value">${ledgerCustomer.measurementNo}</span></div>` : ""}
+        ${ledgerCustomer.measurementNo ? `<div class="row"><span class="info-label">M. No</span><span class="info-value">${escapeHtml(ledgerCustomer.measurementNo)}</span></div>` : ""}
         <div class="row"><span class="info-label">Entries</span><span class="info-value">${sortedFiltered.length}</span></div>
         <div class="row"><span class="info-label">Period</span><span class="info-value">${periodStr}</span></div>
       </div>
@@ -1139,7 +1194,8 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
     <thead>
       <tr>
         <th style="width:34px">#</th>
-        <th style="width:96px">Date</th>
+        <th style="width:120px">Date / Time (PKT)</th>
+        <th style="width:80px">Branch</th>
         <th>Description</th>
         <th class="amount" style="width:110px">Debit (Dr)</th>
         <th class="amount" style="width:110px">Credit (Cr)</th>
@@ -1149,7 +1205,7 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
     <tbody>
       ${rowsHtml}
       <tr class="totals-row">
-        <td colspan="3" style="text-align:right; text-transform:uppercase; letter-spacing:0.5px; font-size:10.5px;">Total</td>
+        <td colspan="4" style="text-align:right; text-transform:uppercase; letter-spacing:0.5px; font-size:10.5px;">Total</td>
         <td class="amount dr">Rs. ${totalDebit.toFixed(2)}</td>
         <td class="amount cr">Rs. ${totalCredit.toFixed(2)}</td>
         <td class="amount ${finalBalance >= 0 ? "cr" : "dr"}">${balanceLabel}</td>
@@ -1169,7 +1225,7 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
     </div>
     <div class="print-note">
       This is a computer-generated ledger.<br/>
-      Printed on ${printDate} &nbsp;|&nbsp; ${branchName}
+      Printed on ${printDate} &nbsp;|&nbsp; ${escapeHtml(branchName)}
     </div>
   </div>
 
@@ -1181,6 +1237,188 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
         win.document.close();
         win.focus();
         setTimeout(() => { win.print(); }, 400);
+    };
+
+    const [whatsAppCustomer, setWhatsAppCustomer] = useState(null);
+    const [whatsAppPeriod, setWhatsAppPeriod] = useState("all");
+    const [whatsAppFrom, setWhatsAppFrom] = useState("");
+    const [whatsAppTo, setWhatsAppTo] = useState("");
+
+    const handleOpenWhatsAppDialog = (customer) => {
+        setWhatsAppCustomer(customer);
+        setWhatsAppPeriod("all");
+        setWhatsAppFrom("");
+        setWhatsAppTo("");
+    };
+
+    const handleWhatsAppLedgerStatement = async (
+        customer = ledgerCustomer,
+        from = ledgerDateFrom,
+        to = ledgerDateTo
+    ) => {
+        if (!customer?.id) return;
+
+        if (from && to && from > to) {
+            alert("Please select a valid date range.");
+            return;
+        }
+
+        const win = window.open("about:blank", "_blank");
+
+        if (!win) {
+            alert("Please allow popups for WhatsApp sharing.");
+            return;
+        }
+
+        win.opener = null;
+        win.document.body.textContent = "Preparing account statement...";
+
+        try {
+            const res = await fetch(
+                `/api/ledger?customerId=${customer.id}&limit=1000`,
+                { cache: "no-store" }
+            );
+
+            if (!res.ok) throw new Error("Unable to load ledger.");
+
+            const data = await res.json();
+
+            if (!Array.isArray(data.entries)) {
+                throw new Error("Invalid ledger response.");
+            }
+
+            if (Number(data.totalCount) > data.entries.length ||
+                data.entries.length >= 1000) {
+                throw new Error("Ledger is too long. Please verify the complete history before sharing.");
+            }
+
+            const entries = data.entries.slice().sort(compareLedgerEntries);
+
+            const money = n => Math.abs(n).toLocaleString("en-PK", {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2
+            });
+
+            const balanceText = n =>
+                `Rs. ${money(n)}${n > 0 ? " Cr" : n < 0 ? " Dr" : ""}`;
+
+            let opening = 0;
+            let debit = 0;
+            let credit = 0;
+
+            for (const entry of entries) {
+                if (from && ledgerAccountingDay(entry.entryDate) < from) {
+                    const amount = Number(entry.amount || 0);
+                    opening += entry.type === "DEBIT" ? amount : -amount;
+                }
+            }
+
+            let running = opening;
+
+            const period = from || to
+                ? `${from || "Beginning"} to ${to || "Latest"}`
+                : "All History";
+
+            const lines = [
+                "*GRACE TAILORS & CLOTH HOUSE*",
+                "*GC CLOTH HOUSE & TAILORS*",
+                "",
+                "*CUSTOMER ACCOUNT STATEMENT*",
+                "",
+                `Customer: ${customer.name}`,
+                `M. No: ${customer.measurementNo || "—"}`,
+                `Period: ${period}`,
+                "",
+                `*Opening Balance: ${balanceText(opening)}*`,
+                "━━━━━━━━━━━━━━"
+            ];
+
+            for (const entry of entries) {
+                const day = ledgerAccountingDay(entry.entryDate);
+
+                if (from && day < from) continue;
+                if (to && day > to) continue;
+
+                const amount = Number(entry.amount || 0);
+                const isDebit = entry.type === "DEBIT";
+
+                const branch = Number(entry.branchId) === 1
+                    ? "Dinga"
+                    : Number(entry.branchId) === 2
+                        ? "Kharian"
+                        : entry.branch?.name || "Unidentified";
+
+                if (isDebit) {
+                    debit += amount;
+                    running += amount;
+                } else {
+                    credit += amount;
+                    running -= amount;
+                }
+
+                lines.push(
+                    "",
+                    `*${day} | ${branch}*`,
+                    entry.description || "Ledger Entry",
+                    `${isDebit ? "بنام (Debit)" : "جمع (Credit)"}: Rs. ${money(amount)}`,
+                    `Balance: ${balanceText(running)}`,
+                    "━━━━━━━━━━━━━━"
+                );
+            }
+
+            lines.push(
+                "",
+                `*Total Debit (بنام): Rs. ${money(debit)}*`,
+                `*Total Credit (جمع): Rs. ${money(credit)}*`,
+                `*Closing Balance: ${balanceText(running)}*`,
+                "",
+                running > 0.005
+                    ? `واجب الادا رقم: ${money(running)} روپے`
+                    : running < -0.005
+                        ? `گاہک کی اضافی جمع رقم: ${money(running)} روپے`
+                        : "حساب برابر ہے۔",
+                "",
+                "Thank you for your business."
+            );
+
+            if (!from && !to &&
+                Math.abs(running - Number(customer.balance || 0)) > 0.01) {
+                throw new Error("Account balance differs from ledger history. Please verify before sharing.");
+            }
+
+            const rawPhone = String(customer.phone || "").trim();
+            let phone = rawPhone.replace(/\D/g, "");
+
+            if (phone.startsWith("00")) {
+                phone = phone.slice(2);
+            } else if (!rawPhone.startsWith("+")) {
+                if (phone.startsWith("0")) {
+                    phone = "92" + phone.slice(1);
+                } else if (/^3\d{9}$/.test(phone)) {
+                    phone = "92" + phone;
+                }
+            }
+
+            if (!/^[1-9]\d{9,14}$/.test(phone)) {
+                phone = "";
+            }
+
+            const encoded = encodeURIComponent(lines.join("\n"));
+
+            const url = phone
+                ? `https://wa.me/${phone}?text=${encoded}`
+                : `https://wa.me/?text=${encoded}`;
+
+            if (url.length > 8000) {
+                throw new Error("Statement is too long for WhatsApp. Please select a shorter date range or use Print Ledger.");
+            }
+
+            win.location.replace(url);
+
+        } catch (err) {
+            win.close();
+            alert(err.message || "Unable to prepare WhatsApp statement.");
+        }
     };
 
     const handlePrintActiveBalances = async () => {
@@ -1375,6 +1613,25 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
         }
     };
 
+    const refreshCustomerLedger = async (customer) => {
+        if (!customer?.id) return;
+
+        const res = await fetch(
+            `/api/ledger?customerId=${customer.id}&limit=1000`,
+            { cache: "no-store" }
+        );
+
+        const data = await res.json();
+
+        if (!res.ok) {
+            throw new Error(data.error || "Failed to refresh customer ledger.");
+        }
+
+        setLedgerEntries(
+            Array.isArray(data.entries) ? data.entries : []
+        );
+    };
+
     const handleOpenLedger = async (customer) => {
         setLedgerCustomer(customer);
         setLedgerEntries([]);
@@ -1383,9 +1640,7 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
         setLedgerDateFrom("");
         setLedgerDateTo("");
         try {
-            const res = await fetch(`/api/ledger?customerId=${customer.id}&limit=1000`);
-            const data = await res.json();
-            setLedgerEntries(data && Array.isArray(data.entries) ? data.entries : []);
+            await refreshCustomerLedger(customer);
         } catch {
             setLedgerEntries([]);
         } finally {
@@ -1442,11 +1697,11 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
     ];
 
     // Calculate ledger filters and opening balance
-    const sortedAllLedgerEntries = ledgerEntries.slice().sort((a, b) => new Date(a.entryDate) - new Date(b.entryDate) || a.id - b.id);
+    const sortedAllLedgerEntries = ledgerEntries.slice().sort((a, b) => compareLedgerEntries(a, b));
     let openingBalance = 0;
     if (ledgerDateFrom) {
         sortedAllLedgerEntries.forEach(entry => {
-            const entryDay = entry.entryDate ? new Date(entry.entryDate).toISOString().split("T")[0] : "";
+            const entryDay = ledgerAccountingDay(entry.entryDate);
             if (entryDay < ledgerDateFrom) {
                 const amt = parseFloat(entry.amount || 0);
                 if (entry.type === "DEBIT") openingBalance += amt;
@@ -1456,11 +1711,11 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
     }
 
     const sortedFilteredEntries = ledgerEntries.filter(entry => {
-        const entryDay = entry.entryDate ? new Date(entry.entryDate).toISOString().split("T")[0] : "";
+        const entryDay = ledgerAccountingDay(entry.entryDate);
         const matchesFrom = !ledgerDateFrom || entryDay >= ledgerDateFrom;
         const matchesTo = !ledgerDateTo || entryDay <= ledgerDateTo;
         return matchesFrom && matchesTo;
-    }).sort((a, b) => new Date(a.entryDate) - new Date(b.entryDate) || a.id - b.id);
+    }).sort((a, b) => compareLedgerEntries(a, b));
 
     if (!canView && !isAdmin && session) {
         return (
@@ -1788,7 +2043,7 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                         >
                             <MenuItem value="createdAt">Date Created</MenuItem>
                             <MenuItem value="name">Name</MenuItem>
-                            <MenuItem value="fatherName">Father's Name</MenuItem>
+                            <MenuItem value="fatherName">Father&apos;s Name</MenuItem>
                             <MenuItem value="measurementNo">Measurement No</MenuItem>
                             <MenuItem value="balance">Balance</MenuItem>
                             <MenuItem value="phone">Phone</MenuItem>
@@ -1875,7 +2130,7 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                                     direction={sortBy === "fatherName" ? sortOrder : "asc"}
                                     onClick={() => handleRequestSort("fatherName")}
                                 >
-                                    Father's Name
+                                    Father&apos;s Name
                                 </TableSortLabel>
                             </TableCell>
                             <TableCell sx={{ fontWeight: 700, py: 1.5, color: "text.primary" }}>
@@ -2033,6 +2288,56 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                                                 <BookText size={14} color="#9ca3af" />
                                             </Box>
                                         </Tooltip>
+
+                                        {Number(customer.accountCategoryId) === 364 && (
+                                            <Box sx={{ mt: 0.3 }}>
+                                                {[{ id: 1, name: "Dinga" },
+                                                  { id: 2, name: "Kharian" }].map(branch => {
+                                                    const value = customer.branchBalances?.[branch.id]?.balance;
+
+                                                    return (
+                                                        <Typography
+                                                            key={branch.id}
+                                                            variant="caption"
+                                                            color="text.secondary"
+                                                            sx={{ display: "block", lineHeight: 1.4, whiteSpace: "nowrap" }}
+                                                        >
+                                                            {branch.name}: {value == null
+                                                                ? "Unavailable"
+                                                                : `Rs. ${Math.abs(Number(value)).toLocaleString("en-US", {
+                                                                    minimumFractionDigits: 2,
+                                                                    maximumFractionDigits: 2
+                                                                })}${Number(value) > 0 ? " (Cr)" : Number(value) < 0 ? " (Dr)" : ""}`}
+                                                        </Typography>
+                                                    );
+                                                })}
+
+                                                {Number(customer.unidentifiedBalance || 0) !== 0 && (
+                                                    <Box sx={{ mt: 0.4 }}>
+                                                        <Typography
+                                                            variant="caption"
+                                                            color="warning.main"
+                                                            sx={{ display: "block" }}
+                                                        >
+                                                            Unidentified: Rs. {Math.abs(Number(customer.unidentifiedBalance)).toLocaleString("en-US", {
+                                                                minimumFractionDigits: 2,
+                                                                maximumFractionDigits: 2
+                                                            })} {Number(customer.unidentifiedBalance) > 0 ? "(Cr)" : "(Dr)"}
+                                                        </Typography>
+                                                        <Tooltip title="یہ سابقہ بقایا ہے جس کا تعلق ابھی کسی مخصوص برانچ سے تصدیق شدہ نہیں ہے۔">
+                                                            <Typography
+                                                                variant="caption"
+                                                                color="text.secondary"
+                                                                dir="rtl"
+                                                                sx={{ display: "block", maxWidth: 220 }}
+                                                            >
+                                                                یہ سابقہ بقایا ہے جس کا تعلق ابھی کسی مخصوص برانچ سے تصدیق شدہ نہیں ہے۔
+                                                            </Typography>
+                                                        </Tooltip>
+                                                    </Box>
+                                                )}
+                                            </Box>
+                                        )}
                                     </TableCell>
 
                                     {/* Phone */}
@@ -2082,6 +2387,16 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                                                     onClick={() => handleOpenMeasurementModal(customer)}
                                                 >
                                                     <Ruler size={17} />
+                                                </IconButton>
+                                            </Tooltip>
+                                            <Tooltip title="WhatsApp Customer Ledger Statement">
+                                                <IconButton
+                                                    size="small"
+
+                                                    sx={{ color: "#16a34a", "&:hover": { bgcolor: "#dcfce7" } }}
+                                                    onClick={() => handleOpenWhatsAppDialog(customer)}
+                                                >
+                                                    <MessageCircle size={17} />
                                                 </IconButton>
                                             </Tooltip>
                                             <Tooltip title="Edit">
@@ -2135,6 +2450,107 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                     bgcolor: "background.paper",
                 }}
             />
+
+            <Dialog
+                open={Boolean(whatsAppCustomer)}
+                onClose={() => setWhatsAppCustomer(null)}
+                maxWidth="xs"
+                fullWidth
+                PaperProps={{ sx: { borderRadius: 3 } }}
+            >
+                <DialogTitle sx={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 1 }}>
+                    <MessageCircle size={23} color="#16a34a" />
+                    Share Account Statement
+                </DialogTitle>
+
+                <DialogContent>
+                    <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                        Customer: {whatsAppCustomer?.name}
+                    </Typography>
+
+                    <Stack spacing={1.5}>
+                        <Button
+                            variant={whatsAppPeriod === "all" ? "contained" : "outlined"}
+                            onClick={() => setWhatsAppPeriod("all")}
+                            fullWidth
+                            sx={{ textTransform: "none" }}
+                        >
+                            All History (Default)
+                        </Button>
+
+                        <Button
+                            variant={whatsAppPeriod === "custom" ? "contained" : "outlined"}
+                            onClick={() => setWhatsAppPeriod("custom")}
+                            fullWidth
+                            sx={{ textTransform: "none" }}
+                        >
+                            Custom Date Range
+                        </Button>
+
+                        {whatsAppPeriod === "custom" && (
+                            <Stack direction="row" spacing={1.5} sx={{ pt: 1 }}>
+                                <TextField
+                                    label="From Date"
+                                    type="date"
+                                    size="small"
+                                    fullWidth
+                                    value={whatsAppFrom}
+                                    onChange={e => setWhatsAppFrom(e.target.value)}
+                                    InputLabelProps={{ shrink: true }}
+                                />
+                                <TextField
+                                    label="To Date"
+                                    type="date"
+                                    size="small"
+                                    fullWidth
+                                    value={whatsAppTo}
+                                    onChange={e => setWhatsAppTo(e.target.value)}
+                                    InputLabelProps={{ shrink: true }}
+                                />
+                            </Stack>
+                        )}
+
+                        <Typography variant="caption" color="text.secondary">
+                            {whatsAppCustomer?.phone
+                                ? `WhatsApp: ${whatsAppCustomer.phone}`
+                                : "No phone number — choose a recipient in WhatsApp."}
+                        </Typography>
+                    </Stack>
+                </DialogContent>
+
+                <DialogActions sx={{ px: 3, pb: 3 }}>
+                    <Button onClick={() => setWhatsAppCustomer(null)}>
+                        Cancel
+                    </Button>
+
+                    <Button
+                        variant="contained"
+                        disabled={
+                            whatsAppPeriod === "custom" &&
+                            ((!whatsAppFrom && !whatsAppTo) ||
+                            Boolean(whatsAppFrom && whatsAppTo && whatsAppFrom > whatsAppTo))
+                        }
+                        onClick={() => {
+                            const customer = whatsAppCustomer;
+                            const from = whatsAppPeriod === "custom" ? whatsAppFrom : "";
+                            const to = whatsAppPeriod === "custom" ? whatsAppTo : "";
+                            setWhatsAppCustomer(null);
+                            handleWhatsAppLedgerStatement(customer, from, to);
+                        }}
+                        sx={{
+                            textTransform: "none",
+                            backgroundColor: "#16a34a !important",
+                            color: "#fff",
+                            "&:hover": {
+                                backgroundColor: "#15803d !important"
+                            }
+                        }}
+                    >
+                        <MessageCircle size={17} style={{ marginRight: 7 }} />
+                        Open WhatsApp
+                    </Button>
+                </DialogActions>
+            </Dialog>
 
             {/* ── Add / Edit Customer Dialog ────────────────── */}
             <Dialog
@@ -2401,6 +2817,76 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                             />
                         </Grid>
 
+                        {Number(formData.accountCategoryId) === 364 ? (
+                            <>
+                                {formData.id && (
+                                    <Grid size={{ xs: 12, md: 4 }}>
+                                        <TextField
+                                            fullWidth
+                                            size="small"
+                                            label="Current Total Balance"
+                                            value={formData.balance}
+                                            InputProps={{ readOnly: true }}
+                                        />
+                                    </Grid>
+                                )}
+
+                                {[{ id: 1, name: "Dinga (GR)" },
+                                  { id: 2, name: "Kharian (GC)" }].map(branch => {
+                                    const existing = formData.branchBalances?.[branch.id];
+                                    const known = !formData.id || existing?.openingBalanceKnown === true;
+
+                                    return (
+                                        <Grid key={branch.id} size={{ xs: 12, md: 4 }}>
+                                            <TextField
+                                                fullWidth
+                                                size="small"
+                                                label={`${branch.name} Opening Balance`}
+                                                type={known ? "number" : "text"}
+                                                value={known
+                                                    ? (formData.openingBalances?.[branch.id]
+                                                        ?? existing?.openingBalance
+                                                        ?? "0")
+                                                    : "Not verified"}
+                                                disabled={!isAdmin || !known}
+                                                helperText={!known
+                                                    ? "Historical balance requires verification"
+                                                    : "Positive: outstanding | Negative: advance"}
+                                                inputProps={{ step: "0.01" }}
+                                                onChange={e => {
+                                                    const value = e.target.value;
+                                                    setFormData(prev => ({
+                                                        ...prev,
+                                                        openingBalances: {
+                                                            ...prev.openingBalances,
+                                                            [branch.id]: value
+                                                        }
+                                                    }));
+                                                }}
+                                            />
+                                        </Grid>
+                                    );
+                                })}
+
+                                {formData.id && isAdmin &&
+                                 Object.keys(formData.openingBalances || {}).length > 0 && (
+                                    <Grid size={{ xs: 12 }}>
+                                        <TextField
+                                            fullWidth
+                                            size="small"
+                                            required
+                                            label="Reason for Opening Balance Adjustment"
+                                            value={formData.openingBalanceReason || ""}
+                                            onChange={e => setFormData(prev => ({
+                                                ...prev,
+                                                openingBalanceReason: e.target.value
+                                            }))}
+                                        />
+                                    </Grid>
+                                )}
+                            </>
+                        ) : (
+                            <>
                         {/* Opening Balance */}
                         <Grid size={{ xs: 12, md: 4 }}>
                             <TextField
@@ -2426,6 +2912,9 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                                 }}
                             />
                         </Grid>
+
+                            </>
+                        )}
 
                         {/* Account Category */}
                         <Grid size={{ xs: 12, md: 4 }}>
@@ -2560,7 +3049,7 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                         This action is permanent and cannot be undone. All related measurements, bookings, bills, orders, and ledger records will be deleted.
                     </Alert>
                     <Typography variant="body2" sx={{ mb: 2 }}>
-                        Please type the customer's name <strong>{customerToDelete?.name}</strong> to confirm.
+                        Please type the customer&apos;s name <strong>{customerToDelete?.name}</strong> to confirm.
                     </Typography>
                     <TextField
                         fullWidth
@@ -2603,7 +3092,7 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
             <Dialog
                 open={ledgerOpen}
                 onClose={() => setLedgerOpen(false)}
-                maxWidth="md"
+                maxWidth="lg"
                 fullWidth
                 PaperProps={{ sx: { borderRadius: 3 } }}
             >
@@ -2684,7 +3173,8 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                                 <TableHead sx={{ bgcolor: "action.hover" }}>
                                     <TableRow>
                                         <TableCell sx={{ fontWeight: 700, py: 1.5 }}>#</TableCell>
-                                        <TableCell sx={{ fontWeight: 700 }}>Date</TableCell>
+                                        <TableCell sx={{ fontWeight: 700 }}>Date / Time (PKT)</TableCell>
+                                        <TableCell sx={{ fontWeight: 700 }}>Branch</TableCell>
                                         <TableCell sx={{ fontWeight: 700 }}>Description</TableCell>
                                         <TableCell sx={{ fontWeight: 700, textAlign: "right" }}>Debit</TableCell>
                                         <TableCell sx={{ fontWeight: 700, textAlign: "right" }}>Credit</TableCell>
@@ -2697,8 +3187,9 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                                         <TableRow sx={{ bgcolor: "action.selected", fontStyle: "italic" }}>
                                             <TableCell sx={{ color: "#6b7280" }}></TableCell>
                                             <TableCell sx={{ whiteSpace: "nowrap" }}>
-                                                {new Date(ledgerDateFrom).toLocaleDateString("en-PK", { day: "2-digit", month: "short", year: "numeric" })}
+                                                {ledgerDateFrom}
                                             </TableCell>
+                                            <TableCell>—</TableCell>
                                             <TableCell sx={{ fontWeight: 600 }}>Opening Balance (Brought Forward)</TableCell>
                                             <TableCell sx={{ textAlign: "right" }}></TableCell>
                                             <TableCell sx={{ textAlign: "right" }}></TableCell>
@@ -2721,7 +3212,18 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                                                 <TableRow key={entry.id} hover>
                                                     <TableCell sx={{ color: "#6b7280" }}>{idx + 1}</TableCell>
                                                     <TableCell sx={{ whiteSpace: "nowrap" }}>
-                                                        {new Date(entry.entryDate).toLocaleDateString("en-PK", { day: "2-digit", month: "short", year: "numeric" })}
+                                                        {ledgerAccountingDay(entry.entryDate)}
+                                                        <Typography variant="caption" display="block" color="text.secondary">
+                                                            {new Date(entry.createdAt).toLocaleTimeString("en-PK", {
+                                                                timeZone: "Asia/Karachi",
+                                                                hour: "2-digit",
+                                                                minute: "2-digit",
+                                                                hour12: true
+                                                            })}
+                                                        </Typography>
+                                                    </TableCell>
+                                                    <TableCell sx={{ whiteSpace: "nowrap" }}>
+                                                        {entry.branchId === 1 ? "Dinga" : entry.branchId === 2 ? "Kharian" : entry.branch?.name || "Unidentified"}
                                                     </TableCell>
                                                     <TableCell>
                                                         <Typography variant="body2">{entry.description || "—"}</Typography>
@@ -2760,6 +3262,29 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                 <DialogActions sx={{ px: 3, py: 2, borderTop: "1px solid", borderColor: "divider", gap: 1 }}>
                     <Button onClick={() => setLedgerOpen(false)} variant="outlined" color="inherit" sx={{ borderRadius: 2, textTransform: "none" }}>
                         Close
+                    </Button>
+                    <Button
+                        onClick={() => handleOpenAddLedger(ledgerCustomer)}
+                        disabled={ledgerLoading || !ledgerCustomer}
+                        variant="contained"
+                        color="success"
+                        sx={{ borderRadius: 2, textTransform: "none" }}
+                    >
+                        + New Entry
+                    </Button>
+                    <Button
+                        onClick={() => handleWhatsAppLedgerStatement()}
+                        disabled={ledgerLoading || !ledgerCustomer}
+                        variant="contained"
+                        sx={{
+                            borderRadius: 2,
+                            textTransform: "none",
+                            bgcolor: "#16a34a",
+                            "&:hover": { bgcolor: "#15803d" }
+                        }}
+                    >
+                        <MessageCircle size={16} style={{ marginRight: 7 }} />
+                        Send WhatsApp Text
                     </Button>
                     <Button
                         onClick={handlePrintLedger}
@@ -2801,38 +3326,20 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                         <Box sx={{ display: "flex", flexDirection: "column", gap: 3 }}>
                             {/* Row 1: Account, Entry Type, Amount */}
                             <Box sx={{ display: "flex", gap: 2, flexDirection: { xs: "column", md: "row" }, alignItems: "center" }}>
-                                {/* Account (Customer Select) */}
-                                <Box sx={{ flex: 2, width: "100%" }}>
-                                    <Autocomplete
-                                        disabled
-                                        options={customers || []}
-                                        getOptionLabel={(opt) => {
-                                            if (!opt) return "";
-                                            if (typeof opt === "string") return opt;
-                                            const nameStr = (opt.name || "").trim() || "Unnamed Customer";
-                                            const phoneStr = opt.phone ? ` (${opt.phone})` : "";
-                                            return `${nameStr}${phoneStr}`;
-                                        }}
-                                        value={addLedgerCustomer}
-                                        onChange={(e, newVal) => setAddLedgerCustomer(newVal)}
-                                        isOptionEqualToValue={(opt, val) => Number(opt?.id) === Number(val?.id)}
-                                        renderOption={(props, option) => (
-                                            <Box component="li" {...props} key={option.id} sx={{ display: "flex", flexDirection: "column", alignItems: "flex-start", py: 1 }}>
-                                                <Typography variant="body2" fontWeight={600}>{option.name || "Unnamed Customer"}</Typography>
-                                                {option.phone && (
-                                                    <Typography variant="caption" color="text.secondary">Phone: {option.phone}</Typography>
-                                                )}
-                                            </Box>
-                                        )}
-                                        renderInput={(params) => (
-                                            <TextField
-                                                {...params}
-                                                label="Account"
-                                                required
-                                                fullWidth
-                                            />
-                                        )}
-                                    />
+                                {/* Fixed Customer */}
+                                <Box sx={{ flex: 2, width: "100%", p: 1.5, border: "1px solid", borderColor: "divider", borderRadius: 2 }}>
+                                    <Typography variant="caption" color="text.secondary">
+                                        Customer
+                                    </Typography>
+                                    <Typography fontWeight={700}>
+                                        {addLedgerCustomer?.name || "—"}
+                                    </Typography>
+                                    <Typography variant="body2" color="text.secondary">
+                                        M. No: {addLedgerCustomer?.measurementNo || "—"}
+                                    </Typography>
+                                    <Typography variant="body2" color="text.secondary">
+                                        {addLedgerCustomer?.phone || ""}
+                                    </Typography>
                                 </Box>
 
                                 {/* Entry Type */}
@@ -2845,8 +3352,8 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                                             value={addLedgerType}
                                             onChange={(e) => setAddLedgerType(e.target.value)}
                                         >
-                                            <MenuItem value="CREDIT">Payment Received / Credit (Jama)</MenuItem>
-                                            <MenuItem value="DEBIT">Charge / Debit (Banam)</MenuItem>
+                                            <MenuItem value="CREDIT">Credit — جمع (Jama)</MenuItem>
+                                            <MenuItem value="DEBIT">Debit — بنام (Banam)</MenuItem>
                                         </Select>
                                     </FormControl>
                                 </Box>
@@ -2866,6 +3373,17 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                                     />
                                 </Box>
                             </Box>
+
+                            <Alert
+                                severity={addLedgerType === "CREDIT" ? "success" : "warning"}
+                                sx={{ borderRadius: 2 }}
+                            >
+                                <Typography lang="ur" dir="rtl" sx={{ fontSize: 17, lineHeight: 2 }}>
+                                    {addLedgerType === "CREDIT"
+                                        ? "جمع: گاہک سے رقم وصول کرنا۔ اس اندراج سے گاہک کا بقایا کم ہوگا۔"
+                                        : "بنام: گاہک کے کھاتے میں رقم ڈالنا۔ اس اندراج سے گاہک کا بقایا بڑھ جائے گا۔"}
+                                </Typography>
+                            </Alert>
 
                             {/* Row 2: Description */}
                             <Box sx={{ width: "100%" }}>
@@ -3215,7 +3733,7 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                                             <Typography variant="body2" fontWeight={700}>{measurementCustomer.name}</Typography>
                                         </Box>
                                         <Box sx={{ display: "flex", justifyContent: "space-between" }}>
-                                            <Typography variant="caption" color="text.secondary" fontWeight={600}>FATHER'S NAME</Typography>
+                                            <Typography variant="caption" color="text.secondary" fontWeight={600}>FATHER&apos;S NAME</Typography>
                                             <Typography variant="body2" fontWeight={600}>{measurementCustomer.fatherName || "—"}</Typography>
                                         </Box>
                                         <Box sx={{ display: "flex", justifyContent: "space-between" }}>

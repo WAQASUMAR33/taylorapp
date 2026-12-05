@@ -97,6 +97,10 @@ export default async function LedgerPage() {
             }),
             prisma.ledgerentry.aggregate({
                 where: {
+                    OR: [
+                        { description: null },
+                        { description: { not: { startsWith: "BALANCE-CORRECTION-20261129" } } }
+                    ],
                     customer: { name: { not: "Cash Account" } },
                     type: "CREDIT",
                     entryDate: { gte: todayStart, lte: todayEnd }
@@ -105,6 +109,12 @@ export default async function LedgerPage() {
             }),
             prisma.ledgerentry.aggregate({
                 where: {
+                    AND: [{
+                        OR: [
+                            { description: null },
+                            { description: { not: { startsWith: "BALANCE-CORRECTION-20261129" } } }
+                        ]
+                    }],
                     OR: [
                         {
                             customer: { name: "Cash Account" },

@@ -1,3 +1,7 @@
+import {
+    parseOpeningBalance,
+    setCustomerOpeningBalance
+} from "@/lib/customerOpeningBalance";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -8,6 +12,12 @@ import { getNextMeasurementNo } from "@/lib/measurementHelper";
 export async function POST(req) {
     try {
         const session = await getServerSession(authOptions);
+        if (!session?.user?.id) {
+            return NextResponse.json(
+                { error: "Authentication required" },
+                { status: 401 }
+            );
+        }
         const isAdmin = String(session?.user?.role || "").trim().toUpperCase() === "ADMIN" || Boolean(session?.user?.isAdmin);
         const body = await req.json();
         const {
@@ -78,6 +88,76 @@ export async function POST(req) {
                 data: customerData,
             });
 
+            if (newCustomer.accountCategoryId === 364) {
+                const actorId = Number(session?.user?.id);
+
+                if (!Number.isInteger(actorId) || actorId <= 0) {
+                    throw new Error("Authentication required");
+                }
+
+                const openingBalances = body.openingBalances;
+
+                if (openingBalances !== undefined &&
+                    (!openingBalances ||
+                     typeof openingBalances !== "object" ||
+                     Array.isArray(openingBalances))) {
+                    throw new Error("Invalid opening balances");
+                }
+
+                if (openingBalances &&
+                    Object.keys(openingBalances).some(
+                        key => !["1", "2"].includes(key)
+                    )) {
+                    throw new Error("Invalid opening balance branch");
+                }
+
+                if (!isAdmin && (
+                    Number(balance || 0) !== 0 ||
+                    Object.values(openingBalances || {}).some(
+                        value => Number(value) !== 0
+                    )
+                )) {
+                    throw new Error("Only admin can set opening balances");
+                }
+
+                for (const openingBranchId of [1, 2]) {
+                    await tx.customerbranchbalance.create({
+                        data: {
+                            customerId: newCustomer.id,
+                            branchId: openingBranchId,
+                            openingBalance: 0,
+                            openingBalanceKnown: true,
+                            balance: 0
+                        }
+                    });
+
+                    const value = openingBalances !== undefined
+                        ? (openingBalances[String(openingBranchId)] ?? 0)
+                        : (openingBranchId === branchId
+                            ? (balance ?? 0) : 0);
+
+                    const parsed = parseOpeningBalance(value);
+
+                    if (!parsed.isZero()) {
+                        await setCustomerOpeningBalance(tx, {
+                            customerId: newCustomer.id,
+                            branchId: openingBranchId,
+                            value,
+                            actorId,
+                            reason: "Initial customer opening balance"
+                        });
+                    }
+                }
+
+                return await tx.customer.findUnique({
+                    where: { id: newCustomer.id },
+                    include: {
+                        accountCategory: true,
+                        branch: true
+                    }
+                });
+            }
+
             // Only admin account can set an initial opening balance
             const openingBalance = (isAdmin && balance) ? parseFloat(balance) : 0;
             if (openingBalance !== 0) {
@@ -112,6 +192,9 @@ export async function POST(req) {
                     branch: true,
                 }
             });
+        }, {
+            isolationLevel: "Serializable",
+            timeout: 25000
         });
 
         return NextResponse.json(customer, { status: 201 });
@@ -260,7 +343,54 @@ export async function GET(req) {
 
         const maxMeasurementNo = maxMeasResult[0]?.maxNo != null ? Number(maxMeasResult[0].maxNo) : 0;
 
-        return NextResponse.json({ customers, totalCount, maxMeasurementNo });
+        const branchBalances = await prisma.customerbranchbalance.findMany({
+            where: {
+                customerId: {
+                    in: customers.map(c => c.id)
+                }
+            }
+        });
+
+        const legacyBalances = await prisma.customerbalancelegacy.findMany({
+            where: {
+                customerId: { in: customers.map(c => c.id) }
+            }
+        });
+
+        const legacyMap = new Map(
+            legacyBalances.map(row => [
+                row.customerId,
+                row.unassignedBalance.plus(row.ledgerDifference).toString()
+            ])
+        );
+
+        const balanceMap = new Map();
+
+        for (const row of branchBalances) {
+            if (!balanceMap.has(row.customerId)) {
+                balanceMap.set(row.customerId, {});
+            }
+
+            balanceMap.get(row.customerId)[row.branchId] = {
+                balance: row.balance.toString(),
+                openingBalance: row.openingBalanceKnown
+                    ? row.openingBalance.toString()
+                    : null,
+                openingBalanceKnown: row.openingBalanceKnown
+            };
+        }
+
+        const enrichedCustomers = customers.map(customer => ({
+            ...customer,
+            unidentifiedBalance: legacyMap.get(customer.id) || "0",
+        branchBalances: balanceMap.get(customer.id) || {}
+        }));
+
+        return NextResponse.json({
+            customers: enrichedCustomers,
+            totalCount,
+            maxMeasurementNo
+        });
     } catch (error) {
         console.error("Failed to fetch customers:", error);
         return NextResponse.json(

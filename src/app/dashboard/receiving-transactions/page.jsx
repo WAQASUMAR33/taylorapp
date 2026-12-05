@@ -1,3 +1,7 @@
+import { checkPermission } from "@/lib/permissions";
+import { redirect } from "next/navigation";
+import { pakistanDateString, pakistanDateRange } from "@/lib/pakistanDates";
+import { buildRosterBranchSummary } from "@/lib/rosterBranchSummary";
 import { Suspense } from "react";
 import prisma from "@/lib/prisma";
 import { getServerSession } from "next-auth";
@@ -16,12 +20,14 @@ export const metadata = {
 
 export default async function ReceivingTransactionsPage() {
     const session = await getServerSession(authOptions);
+
+    if (!session?.user ||
+        (!checkPermission(session, "receiving-transactions", "view") &&
+         !checkPermission(session, "ledger", "view"))) {
+        redirect("/dashboard");
+    }
     const bid = getScopedBranchId(session);
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, "0");
-    const day = String(now.getDate()).padStart(2, "0");
-    const todayStr = `${year}-${month}-${day}`;
+    const todayStr = pakistanDateString();
 
     let initialData = {
         transactions: [],
@@ -49,10 +55,7 @@ export default async function ReceivingTransactionsPage() {
             customer: {
                 name: { not: "Cash Account" }
             },
-            receivingDate: {
-                gte: new Date(`${todayStr}T00:00:00.000Z`),
-                lte: new Date(`${todayStr}T23:59:59.999Z`)
-            }
+            receivingDate: pakistanDateRange(todayStr, todayStr)
         };
 
         const { summary, bookingAllocationMap } = await calculateReceivingSummary(prisma, baseWhere);
@@ -91,6 +94,13 @@ export default async function ReceivingTransactionsPage() {
                 }
             })
         ]);
+
+        const {
+            allocationMap: branchAllocationMap,
+            interbranchSummary
+        } = await buildRosterBranchSummary(
+            prisma, receivings, bid
+        );
 
         const mappedReceivings = receivings.map(rec => {
             const isBooking = !!rec.bookingId;
@@ -138,17 +148,20 @@ export default async function ReceivingTransactionsPage() {
                 ? rec.description.trim()
                 : (isBooking ? `Payment received for ${sourceRef}` : "Payment received through Ledger");
 
-            let paymentMethod = isTransfer ? "Transfer" : "Cash";
-            if (rec.paymentMode === "BANK" || (rec.bank && rec.bank.name)) {
-                paymentMethod = rec.bank ? `Bank (${rec.bank.name})` : "Bank Account";
-            } else if (rec.description && /bank/i.test(rec.description)) {
-                paymentMethod = "Bank Account";
-            }
+            const paymentMethod = isTransfer
+                ? "Transfer"
+                : rec.paymentMode === "BANK"
+                    ? (rec.bank ? `Bank (${rec.bank.name})` : "Bank Account")
+                    : rec.paymentMode === "CASH"
+                        ? "Cash"
+                        : "Unidentified";
 
             // Exact timestamp when transaction occurred in Pakistan Standard Time (Asia/Karachi)
             const exactDate = rec.createdAt || rec.receivingDate || new Date();
             const d = new Date(exactDate);
-            const formattedDate = d.toLocaleDateString("en-GB", {
+            const formattedDate = new Date(
+                rec.receivingDate || exactDate
+            ).toLocaleDateString("en-GB", {
                 timeZone: "Asia/Karachi",
                 day: "2-digit",
                 month: "2-digit",
@@ -175,6 +188,7 @@ export default async function ReceivingTransactionsPage() {
                 rawDate: d.toISOString(),
                 formattedDate,
                 formattedTime,
+                enteredAt: d.toISOString(),
                 source,
                 receivingType,
                 sourceRef,
@@ -194,6 +208,8 @@ export default async function ReceivingTransactionsPage() {
                 bookingNumber: bookingNum || null,
                 customerId: rec.customerId,
                 receivingId: rec.id,
+                receivingBranchId: rec.branchId,
+                branchAllocations: branchAllocationMap.get(rec.id) || [],
                 branch: rec.branch ? { id: rec.branch.id, name: rec.branch.name, code: rec.branch.code } : null
             };
         });
@@ -214,6 +230,7 @@ export default async function ReceivingTransactionsPage() {
             dateFrom: todayStr,
             dateTo: todayStr,
             datePreset: "TODAY",
+            interbranchSummary,
             summary
         };
     } catch (error) {
@@ -232,7 +249,7 @@ export default async function ReceivingTransactionsPage() {
                 <CircularProgress />
             </Box>
         }>
-            <ReceivingTransactionsClient initialData={initialData} branches={branches} />
+            <ReceivingTransactionsClient initialData={initialData} branches={filterBranches(session, branches)} />
         </Suspense>
     );
 }

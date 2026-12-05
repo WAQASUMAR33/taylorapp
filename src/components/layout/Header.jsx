@@ -154,7 +154,7 @@ export default function Header() {
                     variant="contained"
                     size="small"
                     startIcon={<Plus size={16} />}
-                    onClick={() => router.push("/dashboard/bookings")}
+                    onClick={() => router.push("/dashboard/bookings?new=true")}
                     sx={{
                         display: { xs: "none", sm: "inline-flex" },
                         borderRadius: 0,

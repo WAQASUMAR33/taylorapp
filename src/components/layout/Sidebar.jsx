@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useCallback } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -90,6 +90,8 @@ const navSections = [
             { name: "Stitching Titles", href: "/dashboard/stitching-expense-titles", icon: Tags, moduleKey: "stitching-expense-titles", roles: ["ADMIN", "MANAGER"] },
             { name: "Ledger", href: "/dashboard/ledger", icon: BookText, moduleKey: "ledger", roles: ["ADMIN", "MANAGER"] },
             { name: "Transaction Roster", href: "/dashboard/receiving-transactions", icon: ReceiptText, moduleKey: "receiving-transactions", roles: ["ADMIN", "MANAGER", "STAFF"] },
+            { name: "Interbranch Settlements", href: "/dashboard/interbranch-settlements", icon: ReceiptText, moduleKey: "interbranch-settlements", roles: ["ADMIN"] },
+            { name: "Cashier Approvals", href: "/dashboard/cashier-approvals", icon: ReceiptText, moduleKey: "cashier-approvals", roles: ["ADMIN", "CASHIER"] },
         ],
     },
     {
@@ -131,10 +133,16 @@ export default function Sidebar({ collapsed, setCollapsed, drawerWidth, collapse
 
     const sidebarWidth = collapsed ? collapsedDrawerWidth : drawerWidth;
 
-    const isItemAllowed = (item) => {
+    const isItemAllowed = useCallback((item) => {
         if (!session) return false;
+
+        if (item.moduleKey === "interbranch-settlements") {
+            return session?.user?.role === "ADMIN";
+        }
+
         if (isUserAdmin(session)) return true;
         const role = String(session?.user?.role || "").trim().toUpperCase();
+        if (item.moduleKey === "cashier-approvals") return role === "CASHIER";
 
         if (item.moduleKey === "users" || item.moduleKey === "branches" || item.moduleKey === "settings") {
             return false;
@@ -172,7 +180,7 @@ export default function Sidebar({ collapsed, setCollapsed, drawerWidth, collapse
         }
 
         return false;
-    };
+    }, [session]);
 
     // Filter nav items by search query if user typed
     const filteredSections = useMemo(() => {
@@ -188,7 +196,7 @@ export default function Sidebar({ collapsed, setCollapsed, drawerWidth, collapse
                 items: visibleItems,
             };
         });
-    }, [navSearch, session]);
+    }, [navSearch, isItemAllowed]);
 
     return (
         <Box

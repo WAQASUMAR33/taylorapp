@@ -60,7 +60,9 @@ export function mapSaleReturnToTransaction(ret) {
     const negativeAmt = -Math.abs(amtNum);
     const exactDate = ret.createdAt || ret.returnDate || new Date();
     const d = new Date(exactDate);
-    const formattedDate = d.toLocaleDateString("en-GB", {
+    const formattedDate = new Date(
+        ret.returnDate || exactDate
+    ).toLocaleDateString("en-GB", {
         timeZone: "Asia/Karachi",
         day: "2-digit",
         month: "2-digit",

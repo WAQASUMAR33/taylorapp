@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
+import { pakistanDateString } from "@/lib/pakistanDates";
 import {
     Box,
     Typography,
@@ -30,6 +31,7 @@ import { checkPermission } from "@/lib/permissions";
 function generateTransactionRosterReportHtml({
     transactions,
     summary,
+    interbranchSummary,
     branch,
     dateFrom,
     dateTo,
@@ -48,8 +50,8 @@ function generateTransactionRosterReportHtml({
         : (dateFrom ? `From: ${dateFrom}` : (dateTo ? `Up to: ${dateTo}` : "All Recorded Transactions"));
 
     const now = new Date();
-    const printTimeStr = now.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) +
-        " at " + now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: true });
+    const printTimeStr = now.toLocaleDateString("en-GB", { timeZone: "Asia/Karachi", day: "2-digit", month: "short", year: "numeric" }) +
+        " at " + now.toLocaleTimeString("en-US", { timeZone: "Asia/Karachi", hour: "2-digit", minute: "2-digit", hour12: true });
 
     const totalNetAmt = summary?.total?.amount ?? 0;
     const prodAmt = summary?.product?.amount ?? 0;
@@ -58,6 +60,70 @@ function generateTransactionRosterReportHtml({
     const cashAmt = summary?.cash?.amount ?? 0;
     const bankAmt = summary?.bank?.amount ?? 0;
     const returnsAmt = summary?.returns?.amount ?? 0;
+
+    const escapeHtml = value => String(value ?? "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#39;");
+
+    const branchLabel = id => Number(id) === 1
+        ? "Dinga (GR)"
+        : Number(id) === 2 ? "Kharian (GC)" : "Unidentified";
+
+    const money = value => "Rs. " + Number(value || 0)
+        .toLocaleString("en-PK", {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2
+        });
+
+    const branchSummaryHtml = interbranchSummary ? `
+        <div class="urdu-branch-summary" lang="ur" dir="rtl" style="margin:18px 0;page-break-inside:avoid;text-align:right;font-family:'Noto Nastaliq Urdu','Jameel Noori Nastaleeq','Noto Naskh Arabic',Tahoma,Arial,sans-serif;line-height:2.2;font-size:15px;">
+            <h3 style="margin-bottom:8px;">
+                برانچوں کا حساب
+            </h3>
+            <table>
+                <thead>
+                    <tr>
+                        <th>وصول کرنے والی برانچ</th>
+                        <th>کل وصول شدہ رقم</th>
+                        <th>اپنی برانچ کے لیے تصدیق شدہ رقم</th>
+                        <th>رقم جس کی برانچ ابھی معلوم نہیں</th>
+                        <th>دوسری برانچ کے لیے وصول شدہ رقم</th>
+                        <th>دوسری برانچ کی وصولیاں</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${interbranchSummary.rows.map(r => `
+                        <tr>
+                            <td style="padding:8px;">${r.branchId === 1 ? "ڈنگہ (GR)" : "کھاریاں (GC)"}</td>
+                            <td style="padding:8px;"><bdi dir="ltr">${money(r.collected)}</bdi></td>
+                            <td style="padding:8px;"><bdi dir="ltr">${money(r.own)}</bdi></td>
+                            <td style="padding:8px;"><bdi dir="ltr">${money(r.unallocated)}</bdi></td>
+                            <td style="padding:8px;font-weight:800;">
+                                <bdi dir="ltr">${money(r.other)}</bdi>
+                            </td>
+                            <td style="padding:8px;">${Number(r.crossCount)}</td>
+                        </tr>
+                    `).join("")}
+                </tbody>
+            </table>
+
+            <div style="border:1px solid #cbd5e1;padding:10px;">
+                <strong>برانچوں کے درمیان باقی حساب:</strong>
+                <bdi dir="ltr">${money(interbranchSummary.balances.netOutstanding)}</bdi>
+                <div>
+                    ${interbranchSummary.balances.payableFromBranchId
+                        ? (interbranchSummary.balances.payableFromBranchId === 1
+                            ? "ڈنگہ برانچ نے کھاریاں برانچ کو یہ رقم دینی ہے۔"
+                            : "کھاریاں برانچ نے ڈنگہ برانچ کو یہ رقم دینی ہے۔")
+                        : "دونوں برانچوں کا حساب برابر ہے۔ کسی برانچ نے کوئی رقم نہیں دینی۔"}
+                </div>
+                <small>یہ تمام پچھلا اور موجودہ حساب ملا کر باقی رقم ہے۔ جو رقم پہلے ادا ہو چکی ہے، وہ اس میں شامل نہیں ہے۔ تاریخ بدلنے سے یہ باقی رقم نہیں بدلے گی۔</small>
+            </div>
+        </div>
+    ` : "<p>برانچوں کے لین دین کی تفصیل دستیاب نہیں ہے۔</p>";
 
     const rowsHtml = transactions.map((t, idx) => {
         const isRet = Boolean(t.isReturn || t.amount < 0);
@@ -73,7 +139,9 @@ function generateTransactionRosterReportHtml({
 
         const modeBadge = t.paymentMethod?.toLowerCase().includes("bank")
             ? `<span style="color:#6d28d9;font-weight:600;">Bank</span>`
-            : `<span style="color:#047857;font-weight:600;">Cash</span>`;
+            : t.paymentMethod === "Cash"
+                ? `<span style="color:#047857;font-weight:600;">Cash</span>`
+                : escapeHtml(t.paymentMethod || "Unidentified");
 
         return `
             <tr style="border-bottom:1px solid #e2e8f0;${isRet ? 'background:#fff8f8;' : (idx % 2 === 1 ? 'background:#f8fafc;' : '')}">
@@ -81,16 +149,30 @@ function generateTransactionRosterReportHtml({
                 <td style="padding:6px 8px;font-family:monospace;font-weight:700;font-size:11px;color:${isRet ? '#b91c1c' : '#1d4ed8'};">#${t.receiptNo}</td>
                 <td style="padding:6px 8px;font-size:10.5px;white-space:nowrap;">
                     <div>${t.formattedDate}</div>
-                    <div style="font-size:9.5px;color:#64748b;">${t.formattedTime || ''}</div>
+                    <div style="font-size:9.5px;color:#64748b;">Entered: ${escapeHtml(t.formattedTime || '')}</div>
                 </td>
                 <td style="padding:6px 8px;font-size:11px;">
-                    <div style="font-weight:700;color:#0f172a;">${t.accountName || 'Customer'}</div>
-                    <div style="font-size:9.5px;color:#64748b;">${t.accountOver || ''} ${t.address ? '• ' + t.address : ''}</div>
+                    <div style="font-weight:700;color:#0f172a;">${escapeHtml(t.accountName || 'Customer')}</div>
+                    <div style="font-size:9.5px;color:#64748b;">${escapeHtml(t.accountOver || '')} ${t.address ? '• ' + escapeHtml(t.address) : ''}</div>
                 </td>
                 <td style="padding:6px 8px;font-size:10.5px;">${typeBadge}</td>
-                <td style="padding:6px 8px;font-size:10.5px;font-family:monospace;color:#475569;">${t.sourceRef || '—'}</td>
+                <td style="padding:6px 8px;font-size:10.5px;font-family:monospace;color:#475569;">${escapeHtml(t.sourceRef || '—')}
+                    <div style="font-size:9px;">
+                        Received at: ${branchLabel(t.receivingBranchId || t.branch?.id)}
+                    </div>
+                    ${!t.isReturn &&
+                        t.source?.toUpperCase() !== "TRANSFER" &&
+                        !t.branchAllocations?.length
+                        ? '<div style="font-size:9px;">Allocation not recorded</div>'
+                        : ""}
+                    ${(t.branchAllocations || []).map(a => `
+                        <div style="font-size:9px;">
+                            ${branchLabel(a.owningBranchId)}: ${money(a.amount)}
+                        </div>
+                    `).join("")}
+                </td>
                 <td style="padding:6px 8px;font-size:10.5px;text-align:center;">${modeBadge}</td>
-                <td style="padding:6px 8px;font-size:10px;color:#475569;max-width:240px;line-height:1.3;">${t.description || '—'}</td>
+                <td style="padding:6px 8px;font-size:10px;color:#475569;max-width:240px;line-height:1.3;">${escapeHtml(t.description || '—')}</td>
                 <td style="padding:6px 8px;text-align:right;font-size:11.5px;white-space:nowrap;">${formattedAmt}</td>
             </tr>
         `;
@@ -150,6 +232,25 @@ function generateTransactionRosterReportHtml({
         table { font-size: 9.5px !important; }
         @page { size: A4 landscape; margin: 8mm; }
     }
+
+    .urdu-branch-summary th {
+        font-size: 13px;
+        line-height: 2;
+        letter-spacing: 0;
+    }
+    .urdu-branch-summary td {
+        font-size: 14px;
+        line-height: 2;
+    }
+    .urdu-branch-summary small {
+        font-size: 13px;
+        line-height: 2;
+    }
+    .urdu-branch-summary bdi {
+        font-family: Arial, sans-serif;
+        white-space: nowrap;
+    }
+
 </style>
 </head>
 <body>
@@ -184,10 +285,14 @@ function generateTransactionRosterReportHtml({
         </div>
         <div class="meta" style="text-align:right;">
             <div>${periodText}</div>
-            <div style="font-size:9.5px;color:#64748b;margin-top:2px;">Generated on: ${printTimeStr} ${generatedBy ? `• By: ${generatedBy}` : ''}</div>
+            <div style="font-size:9.5px;color:#64748b;margin-top:2px;">Generated on: ${printTimeStr} ${generatedBy ? `• By: ${escapeHtml(generatedBy)}` : ''}</div>
         </div>
     </div>
 
+    <div style="font-size:10px;margin-bottom:6px;">
+        Overall collection summary for the selected date, branch and search filters,
+        across all transaction categories.
+    </div>
     <div class="summary-grid">
         <div class="summary-card highlight">
             <div class="lbl">Total Net Receiving</div>
@@ -228,7 +333,7 @@ function generateTransactionRosterReportHtml({
             <tr>
                 <th style="width:30px;">#</th>
                 <th style="width:110px;text-align:left;">Receipt / Ref #</th>
-                <th style="width:95px;text-align:left;">Date & Time</th>
+                <th style="width:95px;text-align:left;">Accounting Date / Entry Time</th>
                 <th style="width:150px;text-align:left;">Customer Account</th>
                 <th style="width:110px;text-align:left;">Transaction Type</th>
                 <th style="width:105px;text-align:left;">Source Ref</th>
@@ -242,11 +347,13 @@ function generateTransactionRosterReportHtml({
         </tbody>
         <tfoot>
             <tr>
-                <td colspan="7" style="text-align:right;letter-spacing:0.5px;">TOTAL TRANSACTIONS: ${transactions.length} | NET RECEIVING SUM:</td>
+                <td colspan="7" style="text-align:right;letter-spacing:0.5px;">MATCHING TRANSACTIONS: ${transactions.length} | OVERALL NET RECEIVING:</td>
                 <td colspan="2" style="text-align:right;font-size:12px;letter-spacing:0.5px;">Rs. ${totalNetAmt.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
             </tr>
         </tfoot>
     </table>
+
+    ${branchSummaryHtml}
 
     <div class="signatures">
         <div class="sig-line">Prepared By (Staff / Data Entry)</div>
@@ -283,13 +390,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
         return num.toLocaleString();
     };
 
-    const getTodayString = () => {
-        const now = new Date();
-        const year = now.getFullYear();
-        const month = String(now.getMonth() + 1).padStart(2, "0");
-        const day = String(now.getDate()).padStart(2, "0");
-        return `${year}-${month}-${day}`;
-    };
+    const getTodayString = () => pakistanDateString();
 
     const initialToday = initialData?.dateFrom || getTodayString();
 
@@ -325,6 +426,10 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
         bank: { amount: initialData?.summary?.bank?.amount ?? 0, count: 0 },
         returns: { amount: initialData?.summary?.returns?.amount ?? 0, count: initialData?.summary?.returns?.count ?? 0 }
     }));
+    const [interbranchSummary, setInterbranchSummary] = useState(
+        initialData?.interbranchSummary || null
+    );
+
     const [loading, setLoading] = useState(false);
 
     // Search debounce
@@ -337,7 +442,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
     }, [searchQuery]);
 
     // Fetch transactions
-    const fetchTransactions = async () => {
+    const fetchTransactions = useCallback(async () => {
         setLoading(true);
         try {
             const params = new URLSearchParams({
@@ -362,9 +467,11 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
             }
 
             const res = await fetch(`/api/receiving-transactions?${params.toString()}`);
+            if (!res.ok) setInterbranchSummary(null);
             if (res.ok) {
                 const data = await res.json();
                 setTransactions(data.transactions || []);
+                setInterbranchSummary(data.interbranchSummary || null);
                 setTotalCount(data.totalCount || 0);
                 setTotalPages(data.totalPages || 1);
                 if (data.summary) {
@@ -381,45 +488,45 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
             }
         } catch (error) {
             console.error("Failed to load receiving transactions:", error);
+            setInterbranchSummary(null);
         } finally {
             setLoading(false);
         }
-    };
+    }, [page, limit, source, debouncedSearch, dateFrom, dateTo,
+        sortBy, sortOrder, selectedBranchId]);
 
     // Refetch when dependencies change
     useEffect(() => {
         fetchTransactions();
-    }, [page, source, debouncedSearch, dateFrom, dateTo, sortBy, sortOrder, selectedBranchId]);
-
-    const formatYMD = (date) => {
-        const y = date.getFullYear();
-        const m = String(date.getMonth() + 1).padStart(2, "0");
-        const d = String(date.getDate()).padStart(2, "0");
-        return `${y}-${m}-${d}`;
-    };
+    }, [fetchTransactions]);
 
     const applyDatePreset = (preset) => {
         setDatePreset(preset);
         const now = new Date();
+        const today = pakistanDateString(now);
+
         if (preset === "ALL") {
             setDateFrom("");
             setDateTo("");
         } else if (preset === "TODAY") {
-            const todayStr = formatYMD(now);
-            setDateFrom(todayStr);
-            setDateTo(todayStr);
+            setDateFrom(today);
+            setDateTo(today);
         } else if (preset === "YESTERDAY") {
-            const y = new Date(now);
-            y.setDate(y.getDate() - 1);
-            const yStr = formatYMD(y);
-            setDateFrom(yStr);
-            setDateTo(yStr);
+            const yesterday = pakistanDateString(
+                new Date(now.getTime() - 86400000)
+            );
+            setDateFrom(yesterday);
+            setDateTo(yesterday);
         } else if (preset === "THIS_MONTH") {
-            const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
-            const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-            setDateFrom(formatYMD(firstDay));
-            setDateTo(formatYMD(lastDay));
+            const [year, month] = today.split("-").map(Number);
+            const lastDay = new Date(
+                Date.UTC(year, month, 0)
+            ).getUTCDate();
+
+            setDateFrom(today.slice(0, 7) + "-01");
+            setDateTo(today.slice(0, 7) + "-" + lastDay);
         }
+
         setPage(1);
     };
 
@@ -478,22 +585,34 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
             }
 
             const res = await fetch(`/api/receiving-transactions?${params.toString()}`);
-            let reportTransactions = transactions;
-            let reportSummary = summary;
-            if (res.ok) {
-                const data = await res.json();
-                reportTransactions = data.transactions || transactions;
-                reportSummary = data.summary || summary;
+            if (!res.ok) {
+                throw new Error("Unable to retrieve complete report.");
             }
 
-            const activeBranch = (selectedBranchId && selectedBranchId !== "ALL")
-                ? branches.find(b => String(b.id) === String(selectedBranchId))
-                : (session?.user?.branchId ? branches.find(b => String(b.id) === String(session.user.branchId)) : null)
-                  || branches[0];
+            const data = await res.json();
+            const reportTransactions = data.transactions || [];
+            const reportSummary = data.summary;
+
+            if (reportTransactions.length !== data.totalCount) {
+                alert("Too many transactions. Please select a shorter date range.");
+                return;
+            }
+
+            const reportIsAdmin =
+                String(session?.user?.role || "").trim().toUpperCase() === "ADMIN"
+                || Boolean(session?.user?.isAdmin);
+
+            const activeBranch = reportIsAdmin
+                ? (selectedBranchId !== "ALL"
+                    ? branches.find(b => String(b.id) === String(selectedBranchId))
+                    : { name: "Grace & GC — All Branches" })
+                : branches.find(b =>
+                    String(b.id) === String(session?.user?.branchId));
 
             const html = generateTransactionRosterReportHtml({
                 transactions: reportTransactions,
                 summary: reportSummary,
+                interbranchSummary: data.interbranchSummary,
                 branch: activeBranch,
                 dateFrom,
                 dateTo,
@@ -841,7 +960,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                             No transactions found for the selected date
                         </Typography>
                         <Typography variant="caption" sx={{ color: "text.disabled", mt: 0.5, display: "block" }}>
-                            Try selecting another date range or click "All Time" to view all records.
+                            Try selecting another date range or click &quot;All Time&quot; to view all records.
                         </Typography>
                     </Box>
                 ) : (
@@ -957,6 +1076,52 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                             >
                                                 {tx.sourceRef || "Customer Ledger"}
                                             </Typography>
+
+                                            {!tx.isReturn && (
+                                                <Typography sx={{
+                                                    fontSize: "0.72rem",
+                                                    color: "text.secondary",
+                                                    mt: 0.5
+                                                }}>
+                                                    Received at: {tx.receivingBranchId === 1
+                                                        ? "Dinga"
+                                                        : tx.receivingBranchId === 2
+                                                            ? "Kharian"
+                                                            : "Unidentified"}
+                                                </Typography>
+                                            )}
+
+                                            {!tx.isReturn &&
+                                                tx.source?.toUpperCase() !== "TRANSFER" &&
+                                                !tx.branchAllocations?.length && (
+                                                <Typography sx={{
+                                                    fontSize: "0.7rem",
+                                                    color: "text.secondary"
+                                                }}>
+                                                    Allocation not recorded
+                                                </Typography>
+                                            )}
+
+                                            {!!tx.branchAllocations?.length && (
+                                                <Box sx={{ mt: 0.5 }}>
+                                                    {tx.branchAllocations.map(a => (
+                                                        <Typography
+                                                            key={a.owningBranchId}
+                                                            sx={{
+                                                                fontSize: "0.72rem",
+                                                                color: "text.secondary",
+                                                                lineHeight: 1.4
+                                                            }}
+                                                        >
+                                                            {a.owningBranchId === 1
+                                                                ? "Dinga"
+                                                                : "Kharian"}: Rs. {Number(a.amount).toLocaleString("en-PK", {
+                                                                    maximumFractionDigits: 2
+                                                                })}
+                                                        </Typography>
+                                                    ))}
+                                                </Box>
+                                            )}
                                         </Box>
 
                                         {/* Col 4: Customer Name & Phone / Code */}
@@ -1443,6 +1608,142 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                     </Typography>
                 </Card>
             </Box>
+
+            <Card lang="ur" dir="rtl" elevation={0} sx={{
+                textAlign: "right",
+                fontFamily: '"Noto Nastaliq Urdu", "Jameel Noori Nastaleeq", "Noto Naskh Arabic", Tahoma, Arial, sans-serif',
+                "& .MuiTypography-root": {
+                    fontFamily: "inherit",
+                    fontSize: "19px",
+                    fontWeight: 500,
+                    lineHeight: 2.3,
+                    color: "text.primary"
+                },
+                "& .MuiTypography-h6": {
+                    fontSize: "25px",
+                    fontWeight: 800
+                },
+                "& .MuiTypography-caption": {
+                    fontSize: "17px",
+                    display: "block",
+                    lineHeight: 2.3
+                },
+                "& .MuiTypography-root[dir=ltr]": {
+                    fontFamily: "Arial, sans-serif",
+                    fontWeight: 700,
+                    lineHeight: 1.8
+                },
+                "& .MuiTypography-h5": {
+                    fontSize: "26px",
+                    fontWeight: 800
+                },
+                "& .MuiTypography-h5.MuiTypography-root[dir=ltr]": {
+                    fontWeight: 800
+                },
+                mt: 3, p: 3, borderRadius: 3,
+                border: "1px solid", borderColor: "divider"
+            }}>
+                <Typography variant="h6" fontWeight={800}>
+                    برانچوں کا حساب
+                </Typography>
+
+                <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                    {datePreset === "TODAY" ? "آج کی وصولیوں کا خلاصہ" : datePreset === "YESTERDAY" ? "گزشتہ روز کی وصولیوں کا خلاصہ" : datePreset === "THIS_MONTH" ? "اس ماہ کی وصولیوں کا خلاصہ" : "دکھائی گئی تاریخوں کی وصولیوں کا حساب"}
+                </Typography>
+
+                {loading ? (
+                    <Typography color="text.secondary">
+                        برانچوں کے حساب کی تفصیل لوڈ ہو رہی ہے۔۔۔
+                    </Typography>
+                ) : !interbranchSummary ? (
+                    <Typography color="error">
+                        برانچوں کے حساب کی تفصیل دستیاب نہیں ہے۔
+                    </Typography>
+                ) : (
+                    <>
+                        <Box sx={{
+                            display: "grid",
+                            gridTemplateColumns: {
+                                xs: "1fr",
+                                md: "repeat(2, minmax(0, 1fr))"
+                            },
+                            gap: 2
+                        }}>
+                            {interbranchSummary.rows.map(r => (
+                                <Box key={r.branchId} sx={{
+                                    p: 2, borderRadius: 2,
+                                    border: "1px solid",
+                                    borderColor: "divider"
+                                }}>
+                                    <Typography fontWeight={800} sx={{ mb: 2 }}>
+                                        {r.branchId === 1 ? "ڈنگہ برانچ (GR)" : "کھاریاں برانچ (GC)"}
+                                    </Typography>
+
+                                    {[
+                                        ["کل وصول شدہ رقم", r.collected],
+                                        ["اپنی برانچ کے لیے وصول شدہ رقم (تصدیق شدہ)", r.own],
+                                        ["رقم جس کی برانچ ابھی معلوم نہیں", r.unallocated]
+                                    ].map(([label, value]) => (
+                                        <Box key={label} sx={{
+                                            display: "flex",
+                                            justifyContent: "space-between",
+                                            gap: 2, mb: 1
+                                        }}>
+                                            <Typography variant="body2">
+                                                {label}
+                                            </Typography>
+                                            <Typography dir="ltr" fontWeight={600} sx={{ whiteSpace: "nowrap" }}>
+                                                {formatCurrency(value)}
+                                            </Typography>
+                                        </Box>
+                                    ))}
+
+                                    <Box sx={{
+                                        mt: 2, pt: 2,
+                                        borderTop: "1px solid",
+                                        borderColor: "divider"
+                                    }}>
+                                        <Typography variant="body2" color="text.secondary">
+                                            {r.otherBranchId === 1 ? "ڈنگہ" : "کھاریاں"} برانچ کے لیے وصول شدہ رقم
+                                        </Typography>
+                                        <Typography dir="ltr" sx={{ textAlign: "right" }} variant="h5" fontWeight={800} color="warning.main">
+                                            {formatCurrency(r.other)}
+                                        </Typography>
+                                        <Typography variant="caption" color="text.secondary">
+                                            دکھائی گئی تاریخوں میں دوسری برانچ کے لیے {formatCount(r.crossCount)} وصولیاں
+                                        </Typography>
+                                    </Box>
+                                </Box>
+                            ))}
+                        </Box>
+
+                        <Box sx={{
+                            mt: 2, p: 2, borderRadius: 2,
+                            bgcolor: "action.hover"
+                        }}>
+                            <Typography variant="body2" fontWeight={600}>
+                                برانچوں کے درمیان باقی حساب
+                            </Typography>
+
+                            <Typography dir="ltr" variant="h5" fontWeight={800} sx={{ mt: 0.5, textAlign: "right" }}>
+                                {formatCurrency(interbranchSummary.balances.netOutstanding)}
+                            </Typography>
+
+                            <Typography variant="body2" color="text.secondary">
+                                {interbranchSummary.balances.payableFromBranchId
+                                    ? (interbranchSummary.balances.payableFromBranchId === 1
+                                        ? "ڈنگہ برانچ نے کھاریاں برانچ کو یہ رقم دینی ہے۔"
+                                        : "کھاریاں برانچ نے ڈنگہ برانچ کو یہ رقم دینی ہے۔")
+                                    : "دونوں برانچوں کا حساب برابر ہے۔ کسی برانچ نے کوئی رقم نہیں دینی۔"}
+                            </Typography>
+
+                            <Typography variant="caption" color="text.secondary">
+                                یہ تمام پچھلا اور موجودہ حساب ملا کر باقی رقم ہے۔ جو رقم پہلے ادا ہو چکی ہے، وہ اس میں شامل نہیں ہے۔ تاریخ بدلنے سے یہ باقی رقم نہیں بدلے گی۔
+                            </Typography>
+                        </Box>
+                    </>
+                )}
+            </Card>
         </Box>
     );
 }

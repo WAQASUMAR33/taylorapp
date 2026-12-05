@@ -1,3 +1,6 @@
+import { checkPermission } from "@/lib/permissions";
+import { pakistanDateRange } from "@/lib/pakistanDates";
+import { buildRosterBranchSummary } from "@/lib/rosterBranchSummary";
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getServerSession } from "next-auth";
@@ -7,6 +10,21 @@ import { calculateReceivingSummary, buildSaleReturnWhere, mapSaleReturnToTransac
 
 export async function GET(req) {
     try {
+        const session = await getServerSession(authOptions);
+
+        if (!session?.user) {
+            return NextResponse.json(
+                { error: "Unauthorized" }, { status: 401 }
+            );
+        }
+
+        if (!checkPermission(session, "receiving-transactions", "view") &&
+            !checkPermission(session, "ledger", "view")) {
+            return NextResponse.json(
+                { error: "Forbidden" }, { status: 403 }
+            );
+        }
+
         const { searchParams } = new URL(req.url);
         const page = parseInt(searchParams.get("page") || "1", 10);
         const limit = parseInt(searchParams.get("limit") || "12", 10);
@@ -16,7 +34,7 @@ export async function GET(req) {
         const dateTo = searchParams.get("dateTo") || "";
         const sortBy = searchParams.get("sortBy") || "date";
         const sortOrder = searchParams.get("sortOrder") === "asc" ? "asc" : "desc";
-        const branchIdParam = scopeBranchParam(await getServerSession(authOptions), searchParams.get("branchId"));
+        const branchIdParam = scopeBranchParam(session, searchParams.get("branchId"));
 
         const skip = Math.max(0, (page - 1) * limit);
 
@@ -34,16 +52,14 @@ export async function GET(req) {
             }
         }
 
-        // Date range filter
+        // Pakistan business date range
         if (dateFrom || dateTo) {
-            baseWhere.receivingDate = {};
-            if (dateFrom) {
-                const fStr = dateFrom.includes("T") ? dateFrom : `${dateFrom}T00:00:00.000Z`;
-                baseWhere.receivingDate.gte = new Date(fStr);
-            }
-            if (dateTo) {
-                const tStr = dateTo.includes("T") ? dateTo : `${dateTo}T23:59:59.999Z`;
-                baseWhere.receivingDate.lte = new Date(tStr);
+            try {
+                baseWhere.receivingDate = pakistanDateRange(dateFrom, dateTo);
+            } catch {
+                return NextResponse.json(
+                    { error: "Invalid date range" }, { status: 400 }
+                );
             }
         }
 
@@ -162,6 +178,15 @@ export async function GET(req) {
                 : Promise.resolve([])
         ]);
 
+        const {
+            allocationMap: branchAllocationMap,
+            interbranchSummary
+        } = await buildRosterBranchSummary(
+            prisma,
+            receivings,
+            baseWhere.branchId
+        );
+
         const mappedReceivings = receivings.map(rec => {
             const isBooking = !!rec.bookingId;
             const recSource = rec.source || (isBooking ? "Advance" : "Ledger");
@@ -208,17 +233,20 @@ export async function GET(req) {
                 ? rec.description.trim()
                 : (isBooking ? `Payment received for ${sourceRef}` : "Payment received through Ledger");
 
-            let paymentMethod = isTransfer ? "Transfer" : "Cash";
-            if (rec.paymentMode === "BANK" || (rec.bank && rec.bank.name)) {
-                paymentMethod = rec.bank ? `Bank (${rec.bank.name})` : "Bank Account";
-            } else if (rec.description && /bank/i.test(rec.description)) {
-                paymentMethod = "Bank Account";
-            }
+            const paymentMethod = isTransfer
+                ? "Transfer"
+                : rec.paymentMode === "BANK"
+                    ? (rec.bank ? `Bank (${rec.bank.name})` : "Bank Account")
+                    : rec.paymentMode === "CASH"
+                        ? "Cash"
+                        : "Unidentified";
 
             // Exact timestamp when transaction occurred in Pakistan Standard Time (Asia/Karachi)
             const exactDate = rec.createdAt || rec.receivingDate || new Date();
             const d = new Date(exactDate);
-            const formattedDate = d.toLocaleDateString("en-GB", {
+            const formattedDate = new Date(
+                rec.receivingDate || exactDate
+            ).toLocaleDateString("en-GB", {
                 timeZone: "Asia/Karachi",
                 day: "2-digit",
                 month: "2-digit",
@@ -245,6 +273,7 @@ export async function GET(req) {
                 rawDate: d.toISOString(),
                 formattedDate,
                 formattedTime,
+                enteredAt: d.toISOString(),
                 source: recSource,
                 receivingType,
                 sourceRef,
@@ -264,6 +293,8 @@ export async function GET(req) {
                 bookingNumber: bookingNum || null,
                 customerId: rec.customerId,
                 receivingId: rec.id,
+                receivingBranchId: rec.branchId,
+                branchAllocations: branchAllocationMap.get(rec.id) || [],
                 branch: rec.branch ? { id: rec.branch.id, name: rec.branch.name, code: rec.branch.code } : null
             };
         });
@@ -297,6 +328,7 @@ export async function GET(req) {
             limit,
             totalPages,
             totalReceivedSum: summary.total.amount,
+            interbranchSummary,
             summary
         });
     } catch (error) {

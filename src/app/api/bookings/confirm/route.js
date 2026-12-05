@@ -1,3 +1,5 @@
+import { enforceDrWarning, drWarningResponse } from "@/lib/checkDrBalance";
+import { adjustCustomerBranchBalance } from "@/lib/customerBranchAccounting";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -83,7 +85,7 @@ export async function POST(req) {
         const session = await getServerSession(authOptions);
         const userRole = String(session?.user?.role || "").trim().toUpperCase();
         const isAdmin = userRole === "ADMIN" || Boolean(session?.user?.isAdmin);
-        const isCashier = userRole === "CASHIER" || Boolean(session?.user?.permissions?.bookings?.receive_cash);
+        const isCashier = userRole === "CASHIER";
         if (!isAdmin && !isCashier) {
             return NextResponse.json(
                 { error: "Only cashiers or administrators can confirm bookings and receive cash." },
@@ -108,8 +110,16 @@ export async function POST(req) {
             );
         }
 
-        const bId = parseInt(bookingId);
-        const parsedAdvance = Math.max(0, parseFloat(advanceAmount || 0));
+        const bId = Number(bookingId);
+        const parsedAdvance = Number(advanceAmount ?? 0);
+
+        if (!Number.isSafeInteger(bId) || bId <= 0 ||
+            !Number.isFinite(parsedAdvance) || parsedAdvance < 0) {
+            return NextResponse.json(
+                { error: "Invalid booking ID or advance amount" },
+                { status: 400 }
+            );
+        }
         const resolvedCashAmt = parseFloat(cashAmount || 0);
         const resolvedBankAmt = parseFloat(bankAmount || 0);
         const resolvedBankId = bankId ? parseInt(bankId) : null;
@@ -134,7 +144,23 @@ export async function POST(req) {
                 throw new Error(`Booking #${booking.bookingNumber} has already been confirmed by cashier.`);
             }
 
+            if (!isAdmin && (
+                !Number(session.user.branchId) ||
+                Number(session.user.branchId) !== booking.branchId
+            )) {
+                throw new Error("Booking belongs to another branch");
+            }
+
+            if (booking.status !== "PENDING") {
+                throw new Error("Only pending bookings can be confirmed");
+            }
+
             const totalAmount = parseFloat(booking.totalAmount || 0);
+
+            if (!Number.isFinite(totalAmount) ||
+                parsedAdvance > totalAmount) {
+                throw new Error("Advance cannot exceed booking total");
+            }
             const remainingAmount = Math.max(0, totalAmount - parsedAdvance);
             const billStatus = remainingAmount <= 0
                 ? "Clear"
@@ -151,6 +177,62 @@ export async function POST(req) {
 
             const customNote = notes ? ` - ${notes.trim()}` : "";
 
+            if (parsedAdvance > 0) {
+                await enforceDrWarning(tx, body, {
+                    customerId: effectiveBillingId,
+                    newDebt: totalAmount,
+                    payment: parsedAdvance
+                });
+            }
+
+            // Apply inventory exactly once
+            if (!booking.stockApplied) {
+                for (const item of booking.items) {
+                    if (!item.productId) continue;
+
+                    const quantity = Number(item.quantity);
+
+                    if (!Number.isFinite(quantity) || quantity <= 0) {
+                        throw new Error("Invalid product quantity");
+                    }
+
+                    await tx.product.update({
+                        where: { id: item.productId },
+                        data: { quantity: { decrement: quantity } }
+                    });
+
+                    if (booking.branchId) {
+                        await tx.branch_product_stock.upsert({
+                            where: {
+                                branchId_productId: {
+                                    branchId: booking.branchId,
+                                    productId: item.productId
+                                }
+                            },
+                            create: {
+                                branchId: booking.branchId,
+                                productId: item.productId,
+                                quantity: -quantity
+                            },
+                            update: {
+                                quantity: { decrement: quantity }
+                            }
+                        });
+                    }
+
+                    await tx.stockmovement.create({
+                        data: {
+                            productId: item.productId,
+                            branchId: booking.branchId,
+                            type: "OUT",
+                            quantity,
+                            notes: `Booking Order: ${booking.bookingNumber}`,
+                            userId: cashierUserId
+                        }
+                    });
+                }
+            }
+
             // 1. Update Booking to Confirmed
             let updatedNotes = booking.notes || "";
             if (notes && notes.trim()) {
@@ -166,6 +248,7 @@ export async function POST(req) {
                     remainingAmount: remainingAmount,
                     billStatus: billStatus,
                     isConfirmed: true,
+                    stockApplied: true,
                     confirmedAt: now,
                     confirmedById: cashierUserId,
                     notes: updatedNotes
@@ -240,6 +323,12 @@ export async function POST(req) {
                         balance: { increment: netAdjustment }
                     }
                 });
+
+                await adjustCustomerBranchBalance(tx, {
+                    customerId: effectiveBillingId,
+                    branchId: branchId,
+                    adjustment: netAdjustment.toFixed(2)
+                });
             }
 
             return {
@@ -252,7 +341,7 @@ export async function POST(req) {
             };
         }, {
             maxWait: 5000,
-            timeout: 20000
+            timeout: 20000, isolationLevel: "Serializable"
         });
 
         return NextResponse.json({
@@ -261,6 +350,9 @@ export async function POST(req) {
             ...result
         });
     } catch (error) {
+        const warningResponse = drWarningResponse(error);
+        if (warningResponse) return warningResponse;
+
         console.error("Cashier booking confirmation failed:", error);
         return NextResponse.json(
             { error: error.message || "Failed to confirm booking" },

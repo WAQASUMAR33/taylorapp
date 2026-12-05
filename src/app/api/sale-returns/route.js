@@ -1,3 +1,4 @@
+import { adjustCustomerBranchBalance } from "@/lib/customerBranchAccounting";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -235,6 +236,17 @@ export async function POST(req) {
                         data: { balance: { decrement: returnAmt } }
                     });
                 }
+            }
+
+            const refunded = paymentMode === "CASH" ||
+                (paymentMode === "BANK" && bankId);
+
+            if (!refunded) {
+                await adjustCustomerBranchBalance(tx, {
+                    customerId: Number(customerId),
+                    branchId: Number(resolvedBranchId),
+                    adjustment: (-returnAmt).toFixed(2)
+                });
             }
 
             return saleReturn;

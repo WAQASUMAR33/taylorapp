@@ -1,7 +1,13 @@
+import { preventDuplicateBookingPayment } from "@/lib/preventDuplicateBookingPayment";
+import { enforceDrWarning, drWarningResponse } from "@/lib/checkDrBalance";
+import { recordBranchPaymentAllocation } from "@/lib/branchPaymentAllocation";
+import { adjustCustomerBranchBalance } from "@/lib/customerBranchAccounting";
+import { randomUUID } from "node:crypto";
 import prisma from "@/lib/prisma";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { checkPermission } from "@/lib/permissions";
 
 export async function POST(req) {
     try {
@@ -18,7 +24,31 @@ export async function POST(req) {
 
         const bId = parseInt(bookingId);
         const discAmt = parseFloat(discount) || 0;
-        const cashAmt = parseFloat(cashReceived) || 0;
+        if (!session?.user) {
+            return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        }
+
+        const userRole = String(session.user.role || "").trim().toUpperCase();
+        const isStaffSubmission = userRole === "STAFF";
+        const submittedCash = Number(cashReceived);
+
+        if (!Number.isFinite(submittedCash) || submittedCash < 0 ||
+            !Number.isFinite(Number(discount)) || Number(discount) < 0) {
+            return NextResponse.json({ error: "Invalid payment or discount amount" }, { status: 400 });
+        }
+
+        const cashAmt = isStaffSubmission ? 0 : submittedCash;
+
+        const isAdmin = userRole === "ADMIN" || Boolean(session.user.isAdmin);
+        const canReceivePayment = isAdmin || userRole === "CASHIER" ||
+            Boolean(checkPermission(session, "bookings", "receive_cash"));
+
+        if (!canReceivePayment) {
+            return NextResponse.json(
+                { error: "You do not have payment receiving permission" },
+                { status: 403 }
+            );
+        }
 
         const result = await prisma.$transaction(async (tx) => {
             // 1. Fetch booking with items
@@ -39,15 +69,34 @@ export async function POST(req) {
                 throw new Error("Booking not found");
             }
 
+            if (!isAdmin) {
+                const ownBranchId = Number(session.user.branchId);
+                if (!Number.isInteger(ownBranchId) || ownBranchId <= 0 ||
+                    Number(booking.branchId) !== ownBranchId) {
+                    throw new Error("You can only process bookings in your own branch");
+                }
+            }
+
+            if (!booking.isConfirmed ||
+                ["CANCELLED", "RETURNED"].includes(booking.status)) {
+                throw new Error("Booking is not eligible for checkout");
+            }
+
             const effectiveBillingId = booking.billingCustomerId || booking.customerId;
             const billingName = booking.billingCustomer?.name || booking.customer.name;
 
+            if (isStaffSubmission) {
+                await preventDuplicateBookingPayment(tx, [bId]);
+            }
+
             // 2. Process items
             let itemsLeftBehind = false;
+            const deliveryRecords = [];
+            const processedDeliveryItems = new Set();
 
             for (const deliverInfo of itemsToDeliver) {
                 const item = booking.items.find(i => i.id === parseInt(deliverInfo.itemId));
-                if (!item) continue;
+                if (!item || item.itemStatus === "DELIVERED") continue;
 
                 const qtyToDeliver = parseFloat(deliverInfo.quantityToDeliver) || 0;
                 const qtyRemaining = parseFloat(item.quantity);
@@ -58,6 +107,23 @@ export async function POST(req) {
                     }
                     continue;
                 }
+
+                if (!Number.isFinite(qtyToDeliver) ||
+                    qtyToDeliver < 0 ||
+                    qtyToDeliver > qtyRemaining ||
+                    processedDeliveryItems.has(item.id)) {
+                    throw new Error("Invalid or duplicate delivery quantity");
+                }
+
+                processedDeliveryItems.add(item.id);
+
+                deliveryRecords.push({
+                    bookingId: bId,
+                    bookingNumber: booking.bookingNumber,
+                    itemId: item.id,
+                    quantity: qtyToDeliver,
+                    outstandingBefore: Number(booking.remainingAmount)
+                });
 
                 if (qtyToDeliver < qtyRemaining) {
                     itemsLeftBehind = true;
@@ -177,10 +243,21 @@ export async function POST(req) {
             const currentAdvance = parseFloat(booking.advanceAmount || 0);
             const currentRemaining = parseFloat(booking.remainingAmount || 0);
 
+            if (!Number.isFinite(discAmt) ||
+                discAmt < 0 ||
+                discAmt > currentRemaining ||
+                Math.abs(discAmt * 100 - Math.round(discAmt * 100)) > 0.000001) {
+                throw new Error("Discount cannot exceed outstanding booking balance");
+            }
+
             // Additional discount directly reduces the booking's total amount
             const newTotalAmount = Math.max(0, currentTotal - discAmt);
-            const newAdvanceAmount = currentAdvance + cashAmt;
-            const newRemainingAmount = Math.max(0, currentRemaining - cashAmt - discAmt);
+            const appliedCash = Math.min(
+                cashAmt,
+                Math.max(0, currentRemaining - discAmt)
+            );
+            const newAdvanceAmount = currentAdvance + appliedCash;
+            const newRemainingAmount = Math.max(0, currentRemaining - appliedCash - discAmt);
 
             // Determine status
             let newStatus = booking.status;
@@ -212,23 +289,40 @@ export async function POST(req) {
                 }
             });
 
+            if (submittedCash > 0) {
+                await enforceDrWarning(tx, body, {
+                    customerId: effectiveBillingId,
+                    payment: submittedCash,
+                    discount: discAmt
+                });
+            }
+
             // 5. Update Ledger Bookkeeping
             // Pure receiving: credit only the actual cash received
             const branchId = booking.branchId || session?.user?.branchId || 1;
 
-            if (cashAmt > 0) {
+            for (const payment of [
+                { amount: appliedCash, bookingId: bId },
+                {
+                    amount: Math.max(0, cashAmt - appliedCash),
+                    bookingId: null
+                }
+            ]) {
+                if (payment.amount <= 0) continue;
                 const checkoutEntryDate = new Date();
-                const descNotes = `Checkout Payment - Booking #${booking.bookingNumber || booking.id}`;
+                const descNotes = payment.bookingId
+                    ? `Checkout Payment - Booking #${booking.bookingNumber || booking.id}`
+                    : "Excess checkout payment - customer account credit";
 
                 // Record in dedicated receiving model
                 const receiving = await tx.receiving.create({
                     data: {
-                        receiptNo: `REC-${booking.bookingNumber || booking.id}-CHK`,
+                        receiptNo: `REC-${randomUUID()}`,
                         customerId: effectiveBillingId,
-                        bookingId: bId,
-                        amount: cashAmt,
+                        bookingId: payment.bookingId,
+                        amount: payment.amount,
                         paymentMode: 'CASH',
-                        source: 'Receiving',
+                        source: payment.bookingId ? 'Receiving' : 'Ledger',
                         branchId: branchId || null,
                         receivingDate: checkoutEntryDate,
                         description: descNotes
@@ -239,9 +333,9 @@ export async function POST(req) {
                     data: {
                         customerId: effectiveBillingId,
                         type: 'CREDIT',
-                        amount: cashAmt,
+                        amount: payment.amount,
                         description: descNotes,
-                        bookingId: bId,
+                        bookingId: payment.bookingId,
                         receivingId: receiving.id,
                         branchId: branchId || null,
                         entryDate: checkoutEntryDate
@@ -251,20 +345,34 @@ export async function POST(req) {
                 await tx.customer.update({
                     where: { id: effectiveBillingId },
                     data: {
-                        balance: { decrement: cashAmt }
+                        balance: { decrement: payment.amount }
                     }
+                });
+
+                await recordBranchPaymentAllocation(tx, {
+                    receivingId: receiving.id,
+                    customerId: effectiveBillingId,
+                    receivingBranchId: branchId,
+                    allocations: [{
+                        owningBranchId: branchId,
+                        amount: Number(payment.amount).toFixed(2)
+                    }],
+                    actorId: Number(session.user.id)
                 });
 
                 // B. Debit Cash Account (for cash received)
                 const cashAccount = await tx.customer.findFirst({ where: { name: 'Cash Account' } });
-                if (cashAccount) {
+                if (!cashAccount) {
+                    throw new Error("Cash Account is missing");
+                }
+                {
                     await tx.ledgerentry.create({
                         data: {
                             customerId: cashAccount.id,
                             type: 'DEBIT',
-                            amount: cashAmt,
+                            amount: payment.amount,
                             description: `Cash received at Checkout from ${billingName} (Booking #${booking.bookingNumber || booking.id})`,
-                            bookingId: bId,
+                            bookingId: payment.bookingId,
                             receivingId: receiving.id,
                             branchId: branchId || null,
                             entryDate: checkoutEntryDate
@@ -274,7 +382,7 @@ export async function POST(req) {
                     await tx.customer.update({
                         where: { id: cashAccount.id },
                         data: {
-                            balance: { increment: cashAmt }
+                            balance: { increment: payment.amount }
                         }
                     });
                 }
@@ -282,43 +390,86 @@ export async function POST(req) {
 
             // If a discount is granted, adjust customer balance with a separate discount entry if needed, or don't mix it with receivings
             if (discAmt > 0) {
+                await tx.ledgerentry.create({
+                    data: {
+                        customerId: effectiveBillingId,
+                        type: "CREDIT",
+                        amount: discAmt,
+                        description: `Checkout discount for Booking #${booking.bookingNumber || booking.id}`,
+                        bookingId: bId,
+                        branchId: booking.branchId || null,
+                        entryDate: new Date()
+                    }
+                });
+
                 await tx.customer.update({
                     where: { id: effectiveBillingId },
                     data: {
                         balance: { decrement: discAmt }
                     }
                 });
+
+                await adjustCustomerBranchBalance(tx, {
+                    customerId: effectiveBillingId,
+                    branchId: booking.branchId,
+                    adjustment: (-Number(discAmt)).toFixed(2)
+                });
             }
 
-            // C. Debit Customer Ledger Account when Transferred to Ledger (All suits delivered & balance > 0)
-            if (newStatus === "TRANSFERRED_TO_LEDGER" && newRemainingAmount > 0) {
-                await tx.ledgerentry.create({
+            // Confirmed booking debt is already recorded in the customer ledger.
+            // Delivery changes booking status without posting the debt again.
+
+            for (const record of deliveryRecords) {
+                record.outstandingAfter = newRemainingAmount;
+            }
+
+            const requiresDeliveryVerification =
+                deliveryRecords.length > 0 && newRemainingAmount > 0;
+
+            if (isStaffSubmission &&
+                (submittedCash > 0 || requiresDeliveryVerification)) {
+                if (!effectiveBillingId) {
+                    throw new Error("Booking has no billing customer");
+                }
+
+                await tx.pendingpayment.create({
                     data: {
                         customerId: effectiveBillingId,
-                        type: 'DEBIT',
-                        amount: newRemainingAmount,
-                        description: `Transferred to Ledger - Remaining Balance for Booking #${booking.bookingNumber || booking.id}`,
                         bookingId: bId,
-                        branchId: branchId || null
+                        amount: submittedCash,
+                        paymentMethod: "CASH",
+                        source: submittedCash > 0 ? "CHECKOUT" : "DELIVERY",
+                        status: "PENDING",
+                        description: `Checkout payment for Booking #${booking.bookingNumber || bId}`,
+                        payload: {
+                            allocations: submittedCash > 0
+                                ? [{ bookingId: bId, amount: submittedCash }]
+                                : [],
+                            deliveries: deliveryRecords
+                        },
+                        branchId: booking.branchId,
+                        submittedById: Number(session.user.id)
                     }
                 });
 
-                await tx.customer.update({
-                    where: { id: effectiveBillingId },
-                    data: {
-                        balance: { increment: newRemainingAmount }
-                    }
-                });
+                return {
+                    ...updatedBooking,
+                    pending: true,
+                    message: "Submitted for cashier verification"
+                };
             }
 
             return updatedBooking;
         }, {
             maxWait: 5000,
-            timeout: 20000
+            timeout: 20000, isolationLevel: "Serializable"
         });
 
         return NextResponse.json(result);
     } catch (err) {
+        const warningResponse = drWarningResponse(err);
+        if (warningResponse) return warningResponse;
+
         console.error("Checkout process failed:", err);
         return NextResponse.json(
             { error: err.message || "Checkout process failed" },

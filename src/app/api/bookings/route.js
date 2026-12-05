@@ -1,6 +1,9 @@
+import { enforceDrWarning, drWarningResponse } from "@/lib/checkDrBalance";
+import { adjustCustomerBranchBalance } from "@/lib/customerBranchAccounting";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { checkPermission } from "@/lib/permissions";
 import prisma from "@/lib/prisma";
 import { scopeBranchParam } from "@/lib/branchScope";
 import { getNextCustomerId } from "@/lib/customerHelper";
@@ -390,13 +393,10 @@ export async function GET(req) {
 export async function POST(req) {
     try {
         const session = await getServerSession(authOptions);
-        const userRole = String(session?.user?.role || "").trim().toUpperCase();
-        if (userRole === "CASHIER") {
-            return NextResponse.json(
-                { error: "Cashiers are not permitted to create bookings. Only Staff and Admin can create bookings." },
-                { status: 403 }
-            );
+        if (!session?.user?.id) {
+            return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
         }
+        const userRole = String(session?.user?.role || "").trim().toUpperCase();
         const body = await req.json();
         const {
             customerId,
@@ -412,7 +412,6 @@ export async function POST(req) {
             cutterIds,   // array of employee IDs for cutters
             totalAmount,
             advanceAmount,
-            remainingAmount,
             notes,
             items,
             // Payment method fields
@@ -506,16 +505,45 @@ export async function POST(req) {
                     nextSeq = lastNum + 1;
                 }
             }
+            // Never reuse a denied booking number
+            const deniedBookings = await tx.bookingdenial.findMany({
+                where: {
+                    bookingNumber: { startsWith: prefix }
+                },
+                select: { bookingNumber: true }
+            });
+
+            for (const denied of deniedBookings) {
+                const deniedSeq = Number(
+                    denied.bookingNumber.split("-").pop()
+                );
+
+                if (Number.isInteger(deniedSeq)) {
+                    nextSeq = Math.max(nextSeq, deniedSeq + 1);
+                }
+            }
+
             const seq = String(nextSeq).padStart(4, "0");
             const bookingNumber = `${prefix}${seq}`;
 
             const parsedTotal = parseFloat(totalAmount || 0);
             const parsedAdvance = parseFloat(advanceAmount || 0);
-            const calcRemaining = (remainingAmount !== undefined && remainingAmount !== null && remainingAmount !== "")
-                ? parseFloat(remainingAmount)
-                : Math.max(0, parsedTotal - parsedAdvance);
+            const calcRemaining = Math.round(
+                Math.max(0, parsedTotal - parsedAdvance) * 100
+            ) / 100;
 
-            const shouldConfirmNow = Boolean(confirmNow);
+            const canConfirmDirectly = userRole === "ADMIN" || userRole === "CASHIER" || Boolean(session?.user?.isAdmin);
+            if (!Number.isFinite(parsedTotal) ||
+                !Number.isFinite(parsedAdvance) ||
+                parsedTotal < 0 ||
+                parsedAdvance < 0 ||
+                parsedAdvance > parsedTotal) {
+                throw new Error("Invalid booking total or advance amount.");
+            }
+
+            // Bookings without advance do not require cashier verification.
+            const shouldConfirmNow = parsedAdvance === 0 ||
+                (Boolean(confirmNow) && canConfirmDirectly);
             const isConfirmed = shouldConfirmNow;
             const confirmedAt = shouldConfirmNow ? new Date() : null;
             const confirmedById = shouldConfirmNow && session?.user?.id ? parseInt(session.user.id) : null;
@@ -544,6 +572,9 @@ export async function POST(req) {
                     status: "PENDING",
                     branchId: resolvedBranchId || null,
                     isConfirmed: isConfirmed,
+                    stockApplied: shouldConfirmNow,
+                    createdById: session?.user?.id
+                        ? Number(session.user.id) : null,
                     confirmedAt: confirmedAt,
                     confirmedById: confirmedById,
                     staff: {
@@ -644,8 +675,8 @@ export async function POST(req) {
                 }
             }
 
-            // 2. Decrement stock and create movement record for each item (only if product is set)
-            for (const item of items) {
+            // Deduct stock only for confirmed bookings
+            for (const item of (shouldConfirmNow ? items : [])) {
                 if (!item.productId) continue;
                 const productId = parseInt(item.productId);
                 const quantity = parseFloat(item.quantity);
@@ -689,6 +720,14 @@ export async function POST(req) {
                         notes: `Booking Order: ${bookingNumber}`,
                         userId: session?.user?.id ? parseInt(session.user.id) : null
                     }
+                });
+            }
+
+            if (Number(advanceAmount || 0) > 0) {
+                await enforceDrWarning(tx, body, {
+                    customerId: effectiveBillingId,
+                    newDebt: Number(totalAmount),
+                    payment: Number(advanceAmount)
                 });
             }
 
@@ -768,16 +807,25 @@ export async function POST(req) {
                         balance: { increment: balanceAdjustment }
                     }
                 });
+
+                await adjustCustomerBranchBalance(tx, {
+                    customerId: effectiveBillingId,
+                    branchId: resolvedBranchId,
+                    adjustment: balanceAdjustment.toFixed(2)
+                });
             }
 
             return booking;
         }, {
             maxWait: 5000,
-            timeout: 20000
+            timeout: 20000, isolationLevel: "Serializable"
         });
 
         return NextResponse.json(result, { status: 201 });
     } catch (error) {
+        const warningResponse = drWarningResponse(error);
+        if (warningResponse) return warningResponse;
+
         console.error("Failed to create booking:", error);
         return NextResponse.json(
             { error: "Failed to create booking: " + error.message, details: error.stack },
@@ -790,7 +838,15 @@ export async function POST(req) {
 export async function PUT(req) {
     try {
         const session = await getServerSession(authOptions);
-        const isAdmin = session?.user?.role === "ADMIN";
+        if (!session?.user) {
+            return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        }
+        const isAdmin = session.user.role === "ADMIN";
+        if (!isAdmin && !checkPermission(session, "bookings", "edit")) {
+            return NextResponse.json({
+                error: "You do not have permission to edit bookings."
+            }, { status: 403 });
+        }
         const body = await req.json();
         const {
             id,
@@ -860,8 +916,69 @@ export async function PUT(req) {
             const areAllItemsDelivered = currentStitchItems.length === 0 || remainingSuitQty === 0;
             const isPaymentCleared = parseFloat(currentBooking.remainingAmount || 0) <= 0;
 
-            if (areAllItemsDelivered && isPaymentCleared) {
-                throw new Error("This booking is closed and fully paid. It cannot be edited.");
+            if (!isAdmin && (
+                !Number(session.user.branchId) ||
+                Number(currentBooking.branchId) !== Number(session.user.branchId) ||
+                (updateData.branchId !== undefined &&
+                 Number(updateData.branchId) !== Number(session.user.branchId))
+            )) {
+                throw new Error("You cannot edit bookings outside your branch.");
+            }
+
+            const isClosedBooking =
+                ["PAID", "TRANSFERRED_TO_LEDGER"].includes(currentBooking.status) ||
+                (areAllItemsDelivered && isPaymentCleared);
+
+            const isStaffAssignmentOnly = hasStaffUpdate &&
+                Object.keys(body).every(key =>
+                    ["id", "tailorId", "cutterId", "tailorIds", "cutterIds"].includes(key)
+                );
+
+            if (isClosedBooking && isStaffAssignmentOnly) {
+                const existingStaff = await tx.booking_staff.findMany({
+                    where: { bookingId: currentBooking.id }
+                });
+
+                const nextTailors = resolvedTailorIds ??
+                    existingStaff.filter(s => s.role === "TAILOR").map(s => s.customerId);
+
+                const nextCutters = resolvedCutterIds ??
+                    existingStaff.filter(s => s.role === "CUTTER").map(s => s.customerId);
+
+                await tx.booking_staff.deleteMany({
+                    where: { bookingId: currentBooking.id }
+                });
+
+                const assignments = [
+                    ...[...new Set(nextTailors)].map(customerId => ({
+                        bookingId: currentBooking.id,
+                        customerId,
+                        role: "TAILOR"
+                    })),
+                    ...[...new Set(nextCutters)].map(customerId => ({
+                        bookingId: currentBooking.id,
+                        customerId,
+                        role: "CUTTER"
+                    }))
+                ];
+
+                if (assignments.length > 0) {
+                    await tx.booking_staff.createMany({
+                        data: assignments
+                    });
+                }
+
+                return await tx.booking.update({
+                    where: { id: currentBooking.id },
+                    data: {
+                        tailorId: nextTailors[0] ?? null,
+                        cutterId: nextCutters[0] ?? null
+                    }
+                });
+            }
+
+            if (!isAdmin && isClosedBooking) {
+                throw new Error("Only an Admin can edit a closed booking.");
             }
 
             const isClosingStatus = status === "COMPLETED" || status === "PAID" || status === "TRANSFERRED_TO_LEDGER";
@@ -878,8 +995,8 @@ export async function PUT(req) {
             if (advanceAmount !== undefined) {
                 const parsedAdvance = parseFloat(advanceAmount);
                 const currentAdvance = parseFloat(currentBooking.advanceAmount);
-                if (currentBooking.isConfirmed && parsedAdvance !== currentAdvance && !isAdmin) {
-                    throw new Error("Only an admin can edit the advance amount of a confirmed booking.");
+                if (currentBooking.isConfirmed && parsedAdvance !== currentAdvance) {
+                    throw new Error("Confirmed payments cannot be changed through booking editing. Use the payment or authorized correction process.");
                 }
             }
 
@@ -894,6 +1011,29 @@ export async function PUT(req) {
                 : (currentBooking.billingCustomerId || resolvedCustomerId);
 
             const isBillingCustomerChanged = prevBillingCustomerId !== resolvedBillingCustomerId;
+
+            const existingTransferred = Number(currentBooking.transferredAmount || 0);
+
+            if (!Number.isFinite(newTotal) ||
+                !Number.isFinite(newAdvance) ||
+                !Number.isFinite(existingTransferred) ||
+                newTotal < 0 ||
+                newAdvance < 0 ||
+                existingTransferred < 0 ||
+                Math.round(newAdvance * 100) +
+                    Math.round(existingTransferred * 100) >
+                    Math.round(newTotal * 100)) {
+                throw new Error("Invalid booking total or advance. Existing payments must be preserved.");
+            }
+
+            if (currentBooking.isConfirmed && isBillingCustomerChanged) {
+                throw new Error("Use the authorized billing account transfer process.");
+            }
+
+            if (currentBooking.isConfirmed && updateData.branchId !== undefined &&
+                Number(updateData.branchId) !== Number(currentBooking.branchId)) {
+                throw new Error("The branch of a confirmed booking cannot be changed through ordinary editing.");
+            }
 
             if (currentBooking.isConfirmed) {
                 if (isBillingCustomerChanged) {
@@ -986,6 +1126,12 @@ export async function PUT(req) {
                             balance: { decrement: prevNet }
                         }
                     });
+
+                    await adjustCustomerBranchBalance(tx, {
+                        customerId: prevBillingCustomerId,
+                        branchId: branchId,
+                        adjustment: (-prevNet).toFixed(2)
+                    });
                 }
 
                 // 2. Post to Account B (New Billing Account)
@@ -1061,6 +1207,12 @@ export async function PUT(req) {
                             balance: { increment: newNet }
                         }
                     });
+
+                    await adjustCustomerBranchBalance(tx, {
+                        customerId: resolvedBillingCustomerId,
+                        branchId: branchId,
+                        adjustment: newNet.toFixed(2)
+                    });
                 }
 
                 // 3. Sync Cash difference if advance was modified during edit
@@ -1102,6 +1254,8 @@ export async function PUT(req) {
                             type: totalDiff > 0 ? "DEBIT" : "CREDIT",
                             amount: Math.abs(totalDiff),
                             description: `Booking Adjustment (Total): ${currentBooking.bookingNumber}`,
+                            branchId: currentBooking.branchId,
+                            entryDate: new Date(),
                             bookingId: currentBooking.id
                         }
                     });
@@ -1146,6 +1300,12 @@ export async function PUT(req) {
                             balance: { [balanceAdjustment > 0 ? 'increment' : 'decrement']: Math.abs(balanceAdjustment) }
                         }
                     });
+
+                    await adjustCustomerBranchBalance(tx, {
+                        customerId: effectiveBillingId,
+                        branchId: currentBooking.branchId,
+                        adjustment: balanceAdjustment.toFixed(2)
+                    });
                 }
             }
             } else {
@@ -1177,7 +1337,7 @@ export async function PUT(req) {
                     where: { bookingId: parseInt(id) }
                 });
 
-                for (const priorItem of priorItems) {
+                for (const priorItem of (currentBooking.stockApplied ? priorItems : [])) {
                     if (!priorItem.productId) continue;
                     
                     await tx.product.update({
@@ -1195,6 +1355,44 @@ export async function PUT(req) {
                             notes: `Booking Update Reversal: ${currentBooking.bookingNumber}`
                         }
                     });
+                }
+
+                // Protect existing physical delivery quantities.
+                const deliveredQuantities = rows => {
+                    const quantities = new Map();
+
+                    for (const item of rows) {
+                        if (item.itemStatus !== "DELIVERED") continue;
+
+                        const key = JSON.stringify([
+                            Number(item.productId) || null,
+                            item.stitchingType || "SUIT"
+                        ]);
+
+                        const quantity = Number(item.quantity);
+
+                        if (!Number.isFinite(quantity) || quantity <= 0) {
+                            throw new Error("Invalid delivered item quantity.");
+                        }
+
+                        quantities.set(
+                            key,
+                            (quantities.get(key) || 0) + quantity
+                        );
+                    }
+
+                    return JSON.stringify(
+                        [...quantities.entries()].sort(
+                            (a, b) => a[0].localeCompare(b[0])
+                        )
+                    );
+                };
+
+                if (deliveredQuantities(currentBooking.items) !==
+                    deliveredQuantities(items)) {
+                    throw new Error(
+                        "Delivered quantities cannot be changed through booking editing. Use the delivery workflow."
+                    );
                 }
 
                 // B. Delete existing items
@@ -1272,7 +1470,7 @@ export async function PUT(req) {
                     }
 
                     // D. Decrement stock and log movements for new items
-                    if (pid) {
+                    if (pid && currentBooking.stockApplied) {
                         const quantity = parseFloat(item.quantity) || 1;
                         await tx.product.update({
                             where: { id: pid },
@@ -1293,16 +1491,33 @@ export async function PUT(req) {
                 }
             }
 
+            if (!currentBooking.isConfirmed &&
+                status && status !== currentBooking.status) {
+                throw new Error("Confirm booking before changing its status");
+            }
+
             if (status && status !== currentBooking.status) {
                 await handleReturnedStatusTransition(tx, currentBooking.id, currentBooking, status);
             }
 
             // 6. Perform the actual update
-            const calcPutRemaining = Math.max(0, newTotal - newAdvance);
+            const calcPutRemaining = Math.max(
+                0,
+                Math.round(newTotal * 100) -
+                Math.round(newAdvance * 100) -
+                Math.round(existingTransferred * 100)
+            ) / 100;
+
+            if (["PAID", "TRANSFERRED_TO_LEDGER"].includes(currentBooking.status) &&
+                (!status || ["PAID", "TRANSFERRED_TO_LEDGER"].includes(status))) {
+                updateData.status = calcPutRemaining === 0 ? "PAID" : "TRANSFERRED_TO_LEDGER";
+            }
             updateData.totalAmount = newTotal;
             updateData.advanceAmount = newAdvance;
             updateData.remainingAmount = calcPutRemaining;
-            updateData.billStatus = calcPutRemaining <= 0 ? "Clear" : (newAdvance <= 0 ? "Pending" : "Partially Pending");
+            updateData.billStatus = !currentBooking.isConfirmed
+                ? "Awaiting Confirmation"
+                : calcPutRemaining <= 0 ? "Clear" : (newAdvance + existingTransferred <= 0 ? "Pending" : "Partially Pending");
 
             return await tx.booking.update({
                 where: { id: parseInt(id) },
@@ -1339,101 +1554,36 @@ export async function PUT(req) {
 
 // DELETE - Delete a booking
 export async function DELETE(req) {
-    try {
-        const session = await getServerSession(authOptions);
-        if (session?.user?.role !== "ADMIN") {
-            return NextResponse.json(
-                { error: "Unauthorized. Only administrators can delete bookings." },
-                { status: 403 }
-            );
-        }
+    const session = await getServerSession(authOptions);
 
-        const { searchParams } = new URL(req.url);
-        const id = searchParams.get("id");
-
-        if (!id) {
-            return NextResponse.json(
-                { error: "Booking ID is required" },
-                { status: 400 }
-            );
-        }
-
-        const result = await prisma.$transaction(async (tx) => {
-            const booking = await tx.booking.findUnique({
-                where: { id: parseInt(id) },
-                include: { items: true, customer: true }
-            });
-
-            if (!booking) {
-                throw new Error("Booking not found");
-            }
-
-            // 1. Revert Balance & Cash only if confirmed (unconfirmed bookings have no ledger entries)
-            if (booking.isConfirmed) {
-                const balanceReversal = parseFloat(booking.totalAmount) - parseFloat(booking.advanceAmount);
-                await tx.customer.update({
-                    where: { id: booking.customerId },
-                    data: {
-                        balance: { decrement: balanceReversal }
-                    }
-                });
-
-                // 2. Revert Cash if advance was paid
-                if (parseFloat(booking.advanceAmount) > 0) {
-                    const cashAccount = await tx.customer.findFirst({ where: { name: 'Cash Account' } });
-                    if (cashAccount) {
-                        await tx.customer.update({
-                            where: { id: cashAccount.id },
-                            data: { balance: { decrement: parseFloat(booking.advanceAmount) } }
-                        });
-                    }
-                }
-            }
-
-            // 3. Revert Stock
-            for (const item of booking.items) {
-                if (!item.productId) continue;
-                await tx.product.update({
-                    where: { id: item.productId },
-                    data: { quantity: { increment: item.quantity } }
-                });
-
-                await tx.stockmovement.create({
-                    data: {
-                        productId: item.productId,
-                        type: 'IN',
-                        quantity: item.quantity,
-                        notes: `Booking Deletion Reversal: ${booking.bookingNumber}`
-                    }
-                });
-            }
-
-            // 4. Delete Ledger Entries
-            await tx.ledgerentry.deleteMany({
-                where: { bookingId: parseInt(id) }
-            });
-
-            // 5. Delete the booking
-            await tx.booking.delete({
-                where: { id: parseInt(id) }
-            });
-
-            return { message: "Booking and association records reverted successfully" };
-        });
-
-        return NextResponse.json(result);
-    } catch (error) {
-        console.error("Failed to delete booking:", error);
+    if (session?.user?.role !== "ADMIN") {
         return NextResponse.json(
-            { error: "Failed to delete booking" },
-            { status: 500 }
+            { error: "Unauthorized" },
+            { status: 403 }
         );
     }
+
+    return NextResponse.json(
+        {
+            error: "Permanent deletion is disabled. Use Deny Booking for unconfirmed bookings. Confirmed bookings must be preserved."
+        },
+        { status: 409 }
+    );
 }
 
 // PATCH - Update a single booking item's status and/or note
 export async function PATCH(req) {
     try {
+        const session = await getServerSession(authOptions);
+        if (!session?.user) {
+            return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        }
+        const isAdmin = session.user.role === "ADMIN";
+        if (!isAdmin && !checkPermission(session, "bookings", "edit")) {
+            return NextResponse.json({
+                error: "You do not have permission to edit bookings."
+            }, { status: 403 });
+        }
         const { itemId, itemStatus, itemNote } = await req.json();
         if (!itemId) {
             return NextResponse.json({ error: "itemId is required" }, { status: 400 });
@@ -1441,6 +1591,56 @@ export async function PATCH(req) {
         const data = {};
         if (itemStatus !== undefined) data.itemStatus = itemStatus;
         if (itemNote !== undefined) data.itemNote = itemNote;
+
+        const existingItem = await prisma.booking_item.findUnique({
+            where: { id: parseInt(itemId) }
+        });
+
+        if (!existingItem) {
+            return NextResponse.json({ error: "Item not found" }, { status: 404 });
+        }
+
+        const parentBooking = await prisma.booking.findUnique({
+            where: { id: existingItem.bookingId },
+            include: { items: true }
+        });
+
+        if (!parentBooking) {
+            return NextResponse.json({ error: "Booking not found" }, { status: 404 });
+        }
+
+        if (!parentBooking.isConfirmed &&
+            itemStatus !== undefined &&
+            itemStatus !== existingItem.itemStatus) {
+            return NextResponse.json(
+                { error: "Confirm booking before changing item status" },
+                { status: 409 }
+            );
+        }
+
+        const stitchItems = parentBooking.items.filter(i => !i.productId);
+        const closed = ["PAID", "TRANSFERRED_TO_LEDGER"].includes(parentBooking.status) ||
+            (stitchItems.every(i => i.itemStatus === "DELIVERED") &&
+             Number(parentBooking.remainingAmount) <= 0);
+
+        if (!isAdmin && (
+            closed ||
+            !Number(session.user.branchId) ||
+            Number(parentBooking.branchId) !== Number(session.user.branchId)
+        )) {
+            return NextResponse.json({
+                error: "You are not allowed to edit this booking item."
+            }, { status: 403 });
+        }
+
+        if (itemStatus !== undefined &&
+            itemStatus !== existingItem.itemStatus &&
+            (itemStatus === "DELIVERED" ||
+             existingItem.itemStatus === "DELIVERED")) {
+            return NextResponse.json({
+                error: "Use the delivery workflow to change delivery status."
+            }, { status: 403 });
+        }
 
         const updated = await prisma.booking_item.update({
             where: { id: parseInt(itemId) },

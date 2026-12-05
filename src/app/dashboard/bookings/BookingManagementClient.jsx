@@ -1,4 +1,8 @@
 "use client";
+import { useRef as usePaymentLockRef } from "react";
+
+
+import { submitWithDrWarning } from "@/lib/submitWithDrWarning";
 
 import React, { useState, useRef, useEffect, Fragment } from "react";
 import { useSession } from "next-auth/react";
@@ -895,9 +899,10 @@ export default function BookingManagementClient({ initialBookings, customers, pr
     const { data: session } = useSession();
     const isAdmin = String(session?.user?.role || "").trim().toUpperCase() === "ADMIN" || Boolean(session?.user?.isAdmin);
     const userRole = String(session?.user?.role || "").trim().toUpperCase();
-    const isCashier = userRole === "CASHIER" || Boolean(checkPermission(session, "bookings", "receive_cash"));
-    const canMakeBooking = (isAdmin || userRole === "STAFF" || userRole === "MANAGER" || (!isCashier && checkPermission(session, "bookings", "create"))) && !isCashier;
+    const isCashier = userRole === "CASHIER";
+    const canMakeBooking = isAdmin || userRole === "STAFF" || userRole === "MANAGER" || userRole === "CASHIER" || checkPermission(session, "bookings", "create");
     const canViewCashierQueues = isCashier || isAdmin;
+    const canReceivePayment = isAdmin || isCashier || Boolean(checkPermission(session, "bookings", "receive_cash"));
     const canView = isAdmin || checkPermission(session, "bookings", "view") || isCashier;
     const canCreate = canMakeBooking;
     const canEdit = isAdmin || checkPermission(session, "bookings", "edit");
@@ -936,7 +941,8 @@ export default function BookingManagementClient({ initialBookings, customers, pr
     }, [session?.user?.branchId]);
 
     const isBookingClosedAndPaid = (booking) => {
-        if (!booking) return false;
+        if (!booking || isAdmin) return false;
+        if (["PAID", "TRANSFERRED_TO_LEDGER"].includes(booking.status)) return true;
         const items = booking.items || [];
         const stitchItems = items.filter(i => !i.productId);
         const totalSuitQty = stitchItems.reduce((s, i) => s + (parseFloat(i.quantity) || 1), 0);
@@ -1141,6 +1147,7 @@ export default function BookingManagementClient({ initialBookings, customers, pr
     const [transferNote, setTransferNote] = useState("");
     const [transferring, setTransferring] = useState(false);
     const [paying, setPaying] = useState(false);
+    const paymentSubmitLock = usePaymentLockRef(false);
 
     // Cashier Confirmation Modal State (Step 2)
     const [confirmBooking, setConfirmBooking] = useState(null);
@@ -1176,6 +1183,68 @@ export default function BookingManagementClient({ initialBookings, customers, pr
         setConfirmError("");
     };
 
+    const handleDenyBooking = async () => {
+        if (!confirmBooking || confirming) return;
+
+        const reason = window.prompt(
+            "Enter the reason for denying booking #" +
+            confirmBooking.bookingNumber
+        );
+
+        if (reason === null) return;
+
+        if (!reason.trim()) {
+            setConfirmError("Denial reason is required.");
+            return;
+        }
+
+        if (!window.confirm(
+            "Permanently deny this booking? " +
+            "Only the cashier denial record will remain."
+        )) return;
+
+        setConfirming(true);
+        setConfirmError("");
+
+        try {
+            const response = await fetch("/api/bookings/deny", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    bookingId: confirmBooking.id,
+                    reason: reason.trim()
+                })
+            });
+
+            const data = await response.json();
+
+            if (!response.ok) {
+                throw new Error(data.error || "Failed to deny booking");
+            }
+
+            setSuccessMessage(
+                "Booking #" + confirmBooking.bookingNumber +
+                " denied successfully."
+            );
+
+            setConfirmBooking(null);
+
+            await loadBookingsData(
+                filterDateFrom,
+                filterDateTo,
+                searchQuery,
+                filterDeliveryFrom,
+                filterDeliveryTo,
+                filterCustomerId
+            );
+
+        } catch (err) {
+            setConfirmError(err.message);
+        } finally {
+            setConfirming(false);
+        }
+    };
+
     const handleConfirmSubmit = async () => {
         if (!confirmBooking) return;
         setConfirming(true);
@@ -1202,7 +1271,7 @@ export default function BookingManagementClient({ initialBookings, customers, pr
                 }
             }
 
-            const response = await fetch("/api/bookings/confirm", {
+            const response = await submitWithDrWarning("/api/bookings/confirm", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -1374,7 +1443,8 @@ export default function BookingManagementClient({ initialBookings, customers, pr
     };
 
     const handleCheckoutSubmit = async () => {
-        if (!checkoutBooking) return;
+        if (!checkoutBooking || paymentSubmitLock.current) return;
+        paymentSubmitLock.current = true;
         setPaying(true);
         setError("");
         try {
@@ -1383,7 +1453,7 @@ export default function BookingManagementClient({ initialBookings, customers, pr
                 quantityToDeliver: parseFloat(qty) || 0
             }));
 
-            const response = await fetch("/api/bookings/checkout", {
+            const response = await submitWithDrWarning("/api/bookings/checkout", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -1401,17 +1471,22 @@ export default function BookingManagementClient({ initialBookings, customers, pr
 
             await loadBookingsData(filterDateFrom, filterDateTo, searchQuery, filterDeliveryFrom, filterDeliveryTo, filterCustomerId);
 
-            setSuccessMessage("Checkout processed successfully!");
+            const checkoutResult = await response.json();
+            setSuccessMessage(checkoutResult.pending
+                ? "Payment submitted for cashier approval. Delivery updated."
+                : "Checkout processed successfully!");
             setCheckoutOpen(false);
         } catch (err) {
             setError(err.message);
         } finally {
+            paymentSubmitLock.current = false;
             setPaying(false);
         }
     };
 
     const handlePaySubmit = async () => {
-        if (!payBooking) return;
+        if (!payBooking || paymentSubmitLock.current) return;
+        paymentSubmitLock.current = true;
         setPaying(true);
         setError("");
         try {
@@ -1457,7 +1532,7 @@ export default function BookingManagementClient({ initialBookings, customers, pr
 
             const allItemsDelivery = bookingAllocations.flatMap(a => a.itemsDelivery);
 
-            const res = await fetch("/api/bookings/pay", {
+            const res = await submitWithDrWarning("/api/bookings/pay", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -1480,11 +1555,15 @@ export default function BookingManagementClient({ initialBookings, customers, pr
             // Refresh bookings
             await loadBookingsData(filterDateFrom, filterDateTo, searchQuery, filterDeliveryFrom, filterDeliveryTo, filterCustomerId);
 
-            setSuccessMessage("Updated successfully!");
+            const paymentResult = await res.json();
+            setSuccessMessage(paymentResult.pending
+                ? "Payment submitted for cashier approval."
+                : "Updated successfully!");
             setPayDialogOpen(false);
         } catch (err) {
             setError(err.message);
         } finally {
+            paymentSubmitLock.current = false;
             setPaying(false);
         }
     };
@@ -1536,14 +1615,23 @@ export default function BookingManagementClient({ initialBookings, customers, pr
                 })
             });
 
+            const data = await res.json();
+
             if (!res.ok) {
-                const data = await res.json();
                 throw new Error(data.error || "Failed to transfer balance");
             }
 
             await loadBookingsData(filterDateFrom, filterDateTo, searchQuery, filterDeliveryFrom, filterDeliveryTo, filterCustomerId);
 
-            setSuccessMessage(`Successfully transferred Rs. ${tAmt.toLocaleString()} to ${transferTargetCustomer.name}'s account!`);
+            if (data.pendingApproval) {
+                setSuccessMessage(
+                    `Balance transfer of Rs. ${tAmt.toLocaleString()} to ${transferTargetCustomer.name} submitted for cashier approval. Any selected deliveries have been recorded.`
+                );
+            } else {
+                setSuccessMessage(
+                    `Successfully transferred Rs. ${tAmt.toLocaleString()} to ${transferTargetCustomer.name}'s account!`
+                );
+            }
             setPayDialogOpen(false);
         } catch (err) {
             setError(err.message);
@@ -2963,7 +3051,10 @@ window.onload = function() {
 
     const totalAmount = Math.max(0, totalSubtotal - appliedDiscount);
     const advanceAmount = parseFloat(formData.advanceAmount) || 0;
-    const balanceAmount = Math.max(0, totalAmount - advanceAmount);
+    const transferredAmount = editingBookingId
+        ? Number(formData.transferredAmount || 0)
+        : 0;
+    const balanceAmount = Math.max(0, totalAmount - advanceAmount - transferredAmount);
 
     const handleSubmit = async () => {
         setLoading(true);
@@ -3089,7 +3180,7 @@ window.onload = function() {
 
             const finalTotal = Math.max(0, totalSub - submitDiscount);
             const finalAdvance = parseFloat(formData.advanceAmount) || 0;
-            const finalBalance = Math.max(0, finalTotal - finalAdvance);
+            const finalBalance = Math.max(0, finalTotal - finalAdvance - transferredAmount);
 
             const payload = {
                 customerId: formData.customerId,
@@ -3157,7 +3248,7 @@ window.onload = function() {
             };
 
             const isEdit = !!editingBookingId;
-            const response = await fetch("/api/bookings", {
+            const response = await submitWithDrWarning("/api/bookings", {
                 method: isEdit ? "PUT" : "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(isEdit ? { id: editingBookingId, ...payload } : payload),
@@ -3187,8 +3278,12 @@ window.onload = function() {
     };
 
     const handleEdit = (booking) => {
+        if (!canEdit) {
+            alert("You do not have permission to edit bookings.");
+            return;
+        }
         if (isBookingClosedAndPaid(booking)) {
-            alert("This booking is closed and fully paid. It cannot be edited.");
+            alert("Only an Admin can edit a closed booking.");
             return;
         }
         setEditingBookingId(booking.id);
@@ -3208,10 +3303,20 @@ window.onload = function() {
             tailorIds: (booking.staff || []).filter(s => s.role === 'TAILOR').map(s => s.customerId),
             cutterIds: (booking.staff || []).filter(s => s.role === 'CUTTER').map(s => s.customerId),
             advanceAmount: booking.advanceAmount ? String(parseFloat(booking.advanceAmount)) : "",
+            transferredAmount: Number(booking.transferredAmount || 0),
             notes: booking.notes || "",
-            discount: ((booking.items || []).reduce((sum, item) => sum + parseFloat(item.discount || 0), 0) > 0)
-                ? String((booking.items || []).reduce((sum, item) => sum + parseFloat(item.discount || 0), 0))
-                : "",
+            discount: (() => {
+                const grossTotal = (booking.items || []).reduce(
+                    (sum, item) => sum +
+                        Number(item.unitPrice || 0) * Number(item.quantity || 1),
+                    0
+                );
+                const savedTotal = Number(booking.totalAmount || 0);
+                const discount = Math.round(
+                    Math.max(0, grossTotal - savedTotal) * 100
+                ) / 100;
+                return discount > 0 ? String(discount) : "";
+            })(),
             branchId: booking.branchId ? String(booking.branchId) : "",
         });
         const stitchingBookingItems = (booking.items || []).filter(item => !item.productId);
@@ -3409,7 +3514,7 @@ window.onload = function() {
     const handleStatusUpdate = async (id, newStatus) => {
         const booking = (bookings || []).find(b => b.id === id);
         if (isBookingClosedAndPaid(booking)) {
-            alert("This booking is closed and fully paid. Status cannot be changed.");
+            alert("Only an Admin can change the status of a closed booking.");
             return;
         }
         const stitchItems = (booking?.items || []).filter(i => !i.productId);
@@ -3630,7 +3735,7 @@ window.onload = function() {
                     </Box>
                 </Box>
                 <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
-                    {!editingBookingId && isAdmin && (
+                    {!editingBookingId && (isAdmin || isCashier) && (
                         <FormControlLabel
                             control={
                                 <Switch
@@ -4117,9 +4222,10 @@ window.onload = function() {
                                                                 { value: "PENDING", label: "Pending", color: "#f59e0b" },
                                                                 { value: "READY", label: "Ready", color: "#10b981" },
                                                                 { value: "COMPLETED", label: "Completed", color: "#059669" },
+                                                                { value: "DELIVERED", label: "Delivered", color: "#059669", disabled: true },
                                                                 { value: "RETURNED", label: "Returned", color: "#ef4444" },
                                                             ].map(s => (
-                                                                <MenuItem key={s.value} value={s.value}>
+                                                                <MenuItem key={s.value} value={s.value} disabled={Boolean(s.disabled)}>
                                                                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
                                                                         <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: s.color, flexShrink: 0 }} />
                                                                         <span>{s.label}</span>
@@ -4787,6 +4893,14 @@ window.onload = function() {
                         Cancel
                     </Button>
                     <Button
+                            color="error"
+                            variant="outlined"
+                            disabled={confirming}
+                            onClick={handleDenyBooking}
+                        >
+                            Deny Booking
+                        </Button>
+                        <Button
                         variant="contained"
                         onClick={handleConfirmSubmit}
                         disabled={confirming}
@@ -4825,7 +4939,7 @@ window.onload = function() {
         const totalBill = parseFloat(payBooking.totalAmount || 0);
         const advanceAmt = parseFloat(payBooking.advanceAmount || 0);
         const currentRemaining = parseFloat(payBooking.remainingAmount || 0);
-        const alreadyPaid = Math.max(0, totalBill - currentRemaining);
+        const alreadyPaid = advanceAmt;
 
         // Combined totals for all selected bookings
         const totalSelectedBill = selectedBookingsList.reduce((sum, b) => sum + parseFloat(b.totalAmount || 0), 0);
@@ -5124,7 +5238,7 @@ window.onload = function() {
                                             <ReceiptText size={16} />
                                         </Box>
                                         <Typography variant="subtitle2" sx={{ fontWeight: 800, color: '#1e293b' }}>
-                                            Customer's Open Unpaid Bookings
+                                            Customer&apos;s Open Unpaid Bookings
                                         </Typography>
                                         <Chip
                                             size="small"
@@ -7178,7 +7292,7 @@ window.onload = function() {
                             Print Selected ({selectedIds.size})
                         </Button>
                     )}
-                    {canMakeBooking && (
+                    {true && (
                         <Button
                             variant="contained"
                             startIcon={<Plus size={18} />}
@@ -7618,9 +7732,11 @@ window.onload = function() {
                                             <Tooltip title="View Details">
                                                 <IconButton size="small" sx={{ color: '#3b82f6' }} onClick={() => handleViewBooking(booking)}><Eye size={17} /></IconButton>
                                             </Tooltip>
-                                            <Tooltip title="Edit Booking">
-                                                <IconButton size="small" sx={{ color: '#f59e0b' }} onClick={() => handleEdit(booking)}><Pencil size={17} /></IconButton>
-                                            </Tooltip>
+                                            {canEdit && !isBookingClosedAndPaid(booking) && (
+                                                <Tooltip title="Edit Booking">
+                                                    <IconButton size="small" sx={{ color: '#f59e0b' }} onClick={() => handleEdit(booking)}><Pencil size={17} /></IconButton>
+                                                </Tooltip>
+                                            )}
                                             {booking.isConfirmed !== false && (() => {
                                                 const rem = parseFloat(booking.remainingAmount || 0);
                                                 const adv = parseFloat(booking.advanceAmount || 0);
@@ -7651,7 +7767,7 @@ window.onload = function() {
                                                     );
                                                 }
 
-                                                if (!canViewCashierQueues) {
+                                                if (!canReceivePayment) {
                                                     return null;
                                                 }
 
