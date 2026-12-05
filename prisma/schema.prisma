@@ -939,3 +939,32 @@ model bookingdenial {
   @@index([submittedById])
   @@index([deniedById])
 }
+
+
+model bookingedithistory {
+  id                Int      @id @default(autoincrement())
+  bookingId         Int
+  bookingNumber     String
+  branchId          Int
+  customerId        Int
+  billingCustomerId Int
+  editedById        Int
+  previousTotal     Decimal  @db.Decimal(10, 2)
+  revisedTotal      Decimal  @db.Decimal(10, 2)
+  adjustment        Decimal  @db.Decimal(10, 2)
+  previousBalance   Decimal  @db.Decimal(10, 2)
+  revisedBalance    Decimal  @db.Decimal(10, 2)
+  previousDiscount  Decimal  @db.Decimal(10, 2)
+  revisedDiscount   Decimal  @db.Decimal(10, 2)
+  advanceAmount     Decimal  @db.Decimal(10, 2)
+  ledgerEntryId     Int?
+  beforeData        Json
+  afterData         Json
+  createdAt         DateTime @default(now())
+
+  @@index([bookingId, createdAt])
+  @@index([branchId, createdAt])
+  @@index([billingCustomerId])
+  @@index([editedById])
+  @@map("bookingedithistory")
+}

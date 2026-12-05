@@ -1644,6 +1644,9 @@ export default function BookingManagementClient({ initialBookings, customers, pr
     const [viewOpen, setViewOpen] = useState(false);
     const [selectedBooking, setSelectedBooking] = useState(null);
     const [editingBookingId, setEditingBookingId] = useState(null);
+    const [editingBookingVersion, setEditingBookingVersion] = useState(null);
+    const [originalBill, setOriginalBill] = useState(null);
+
     const [printBooking, setPrintBooking] = useState(null);
     const [printType, setPrintType] = useState("BILL"); // 'BILL' or 'STITCHING'
     const [printDialogOpen, setPrintDialogOpen] = useState(false);
@@ -2874,21 +2877,40 @@ window.onload = function() {
         }
     };
 
-    const calculateItemTotal = (item, opts) => {
-        const options = opts || stitchingOptions;
-        const unitPrice = (item.selectedOptionIds || []).reduce((sum, id) => {
-            const opt = options.find(o => o.id === id);
-            return sum + (opt ? parseFloat(opt.price) : 0);
-        }, 0);
-        return unitPrice * (parseFloat(item.quantity) || 1);
-    };
-
     const calculateUnitPrice = (item, opts) => {
         const options = opts || stitchingOptions;
-        return (item.selectedOptionIds || []).reduce((sum, id) => {
-            const opt = options.find(o => o.id === id);
-            return sum + (opt ? parseFloat(opt.price) : 0);
-        }, 0);
+        const selected = (item.selectedOptionIds || []).map(Number);
+        const saved = item.originalOptionPrices || {};
+
+        let cents = item.originalUnitPrice !== undefined
+            ? Math.round(Number(item.originalUnitPrice) * 100)
+            : 0;
+
+        for (const [id, price] of Object.entries(saved)) {
+            if (!selected.includes(Number(id))) {
+                cents -= Math.round(Number(price) * 100);
+            }
+        }
+
+        for (const id of selected) {
+            if (Object.prototype.hasOwnProperty.call(saved, id)) {
+                continue;
+            }
+
+            const opt = options.find(o => Number(o.id) === id);
+            if (opt) {
+                cents += Math.round(Number(opt.price) * 100);
+            }
+        }
+
+        return cents / 100;
+    };
+
+    const calculateItemTotal = (item, opts) => {
+        return Math.round(
+            calculateUnitPrice(item, opts) *
+            (parseFloat(item.quantity) || 1) * 100
+        ) / 100;
     };
 
     const handleToggleStitchingOption = (itemIndex, optionId) => {
@@ -3047,7 +3069,11 @@ window.onload = function() {
     }
 
     const globalDiscountInput = parseFloat(formData.discount) || 0;
-    const appliedDiscount = Math.min(globalDiscountInput, eligibleDiscountSubtotal);
+    const appliedDiscount = originalBill
+        ? (originalBill.items.reduce(
+            (sum, item) => sum + Math.round(item.unitPrice * item.quantity * 100), 0
+        ) - Math.round(originalBill.total * 100)) / 100
+        : Math.min(globalDiscountInput, eligibleDiscountSubtotal);
 
     const totalAmount = Math.max(0, totalSubtotal - appliedDiscount);
     const advanceAmount = parseFloat(formData.advanceAmount) || 0;
@@ -3062,7 +3088,7 @@ window.onload = function() {
 
         // In edit mode include all stitching items; in create mode only those with selectedOptionIds
         const validItems = editingBookingId
-            ? cartItems.filter(item => item.isStitching)
+            ? cartItems.filter(item => item.isStitching && item.bookingItemId)
             : cartItems.filter(item => (item.selectedOptionIds || []).length > 0);
         const validProductItems = productItems.filter(p => p.productId);
 
@@ -3178,7 +3204,55 @@ window.onload = function() {
                 });
             }
 
-            const finalTotal = Math.max(0, totalSub - submitDiscount);
+            let finalTotal = Math.max(0, totalSub - submitDiscount);
+
+            if (originalBill) {
+                const preserveDiscount = item => {
+                    const old = originalBill.items.find(
+                        i => i.id === Number(item.bookingItemId)
+                    );
+
+                    if (!old) {
+                        throw new Error("اصل بکنگ آئٹم نہیں ملا۔ بکنگ دوبارہ کھولیں۔");
+                    }
+
+                    const gross = Math.round(
+                        Number(item.unitPrice) * Number(item.quantity) * 100
+                    );
+
+                    const discount = Math.round(old.discount * 100);
+
+                    if (discount > gross) {
+                        throw new Error("نئی قیمت پرانی رعایت سے کم ہے۔ ایڈمن سے رابطہ کریں۔");
+                    }
+
+                    return {
+                        ...item,
+                        discount: old.discount,
+                        totalPrice: (gross - discount) / 100
+                    };
+                };
+
+                finalStitchingItems = finalStitchingItems.map(preserveDiscount);
+                finalProductItems = finalProductItems.map(preserveDiscount);
+
+                const oldNet = originalBill.items.reduce(
+                    (sum, i) => sum + Math.round(i.totalPrice * 100), 0
+                );
+
+                const newNet = [...finalStitchingItems, ...finalProductItems].reduce(
+                    (sum, i) => sum + Math.round(i.totalPrice * 100), 0
+                );
+
+                finalTotal = (
+                    Math.round(originalBill.total * 100) + newNet - oldNet
+                ) / 100;
+
+                if (finalTotal < 0) {
+                    throw new Error("بکنگ کی نئی رقم درست نہیں ہے۔ ایڈمن سے رابطہ کریں۔");
+                }
+            }
+
             const finalAdvance = parseFloat(formData.advanceAmount) || 0;
             const finalBalance = Math.max(0, finalTotal - finalAdvance - transferredAmount);
 
@@ -3200,6 +3274,8 @@ window.onload = function() {
                 confirmNow: !editingBookingId && Boolean(confirmImmediately),
                 items: [
                     ...finalStitchingItems.map(item => ({
+                        bookingItemId: item.bookingItemId || null,
+                        stitchingType: item.stitchingType || "SUIT",
                         productId: item.productId || null,
                         quantity: parseFloat(item.quantity) || 1,
                         unitPrice: item.unitPrice || 0,
@@ -3237,6 +3313,7 @@ window.onload = function() {
                         shalwar_pocket: item.shalwar_pocket,
                     })),
                     ...finalProductItems.map(item => ({
+                        bookingItemId: item.bookingItemId || null,
                         productId: item.productId,
                         quantity: parseFloat(item.quantity) || 1,
                         unitPrice: parseFloat(item.unitPrice) || 0,
@@ -3251,7 +3328,7 @@ window.onload = function() {
             const response = await submitWithDrWarning("/api/bookings", {
                 method: isEdit ? "PUT" : "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(isEdit ? { id: editingBookingId, ...payload } : payload),
+                body: JSON.stringify(isEdit ? { id: editingBookingId, expectedUpdatedAt: editingBookingVersion, ...payload } : payload),
             });
 
             if (!response.ok) {
@@ -3277,6 +3354,29 @@ window.onload = function() {
         }
     };
 
+    const [historyOpen, setHistoryOpen] = useState(false);
+    const [historyRows, setHistoryRows] = useState([]);
+    const [historyTitle, setHistoryTitle] = useState("");
+    const [historyMessage, setHistoryMessage] = useState("");
+
+    const handleBookingHistory = async (booking) => {
+        setHistoryTitle(booking.bookingNumber);
+        setHistoryRows([]);
+        setHistoryMessage("Loading...");
+        setHistoryOpen(true);
+
+        try {
+            const res = await fetch(`/api/bookings/${booking.id}/history`);
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error);
+            setHistoryRows(data.history || []);
+            setHistoryMessage(data.history?.length ? "" : "No recorded edits.");
+        } catch (error) {
+            console.error(error);
+            setHistoryMessage("ریکارڈ نہیں کھل سکا۔ دوبارہ کوشش کریں۔");
+        }
+    };
+
     const handleEdit = (booking) => {
         if (!canEdit) {
             alert("You do not have permission to edit bookings.");
@@ -3287,6 +3387,19 @@ window.onload = function() {
             return;
         }
         setEditingBookingId(booking.id);
+        setEditingBookingVersion(booking.updatedAt);
+
+        setOriginalBill(booking.isConfirmed ? {
+            total: Number(booking.totalAmount),
+            items: (booking.items || []).map(item => ({
+                id: item.id,
+                unitPrice: Number(item.unitPrice),
+                quantity: Number(item.quantity),
+                discount: Number(item.discount || 0),
+                totalPrice: Number(item.totalPrice)
+            }))
+        } : null);
+
         setFormData({
             customerId: booking.customerId || "",
             customerCode: booking.customer?.code || "",
@@ -3325,6 +3438,13 @@ window.onload = function() {
             id: i + 1,
             productId: item.productId || "",
             productName: item.product?.name || "",
+            bookingItemId: item.id,
+            originalUnitPrice: Number(item.unitPrice),
+            originalOptionPrices: Object.fromEntries(
+                (item.selectedOptions || []).map(so => [
+                    so.stitchingOptionId, Number(so.price)
+                ])
+            ),
             selectedOptionIds: (item.selectedOptions || []).map(so => so.stitchingOptionId),
             unitPrice: parseFloat(item.unitPrice) || 0,
             quantity: item.quantity || 1,
@@ -3344,6 +3464,10 @@ window.onload = function() {
             shalwarType: item.shalwarType || "",
             hasShalwarPocket: item.hasShalwarPocket || false,
             hasFrontPockets: item.hasFrontPockets || false,
+            front_pocket: item.front_pocket ?? "",
+            side_pocket: item.side_pocket ?? "",
+            shalwar_pocket: item.shalwar_pocket ?? "",
+
             qameez_lambai: item.qameez_lambai || "",
             bazoo: item.bazoo || "",
             teera: item.teera || "",
@@ -3381,6 +3505,7 @@ window.onload = function() {
         }]);
         setProductItems(productBookingItems.map((item, i) => ({
             id: i + 1,
+            bookingItemId: item.id,
             productId: item.productId,
             productName: item.product?.name || "",
             sku: item.product?.sku || "",
@@ -3421,6 +3546,8 @@ window.onload = function() {
 
     const resetForm = () => {
         setEditingBookingId(null);
+        setEditingBookingVersion(null);
+        setOriginalBill(null);
         setConfirmImmediately(false);
         setFormData({
             customerId: "",
@@ -4528,7 +4655,8 @@ window.onload = function() {
                                 <Grid container spacing={2}>
                                     <Grid size={{ xs: 4 }}>
                                         <TextField fullWidth size="small" label="Bill Discount"
-                                            value={formData.discount}
+                                            value={originalBill ? appliedDiscount : formData.discount}
+                                            disabled={Boolean(originalBill)}
                                             onChange={(e) => setFormData({ ...formData, discount: e.target.value })}
                                             InputProps={{ startAdornment: <InputAdornment position="start">Rs.</InputAdornment> }}
                                             helperText={discountTargetLabel ? `${discountTargetLabel}${hasStitchingInCart && hasProductsInCart ? ` (Max Rs. ${eligibleDiscountSubtotal.toFixed(0)})` : ''}` : undefined}
@@ -7732,6 +7860,11 @@ window.onload = function() {
                                             <Tooltip title="View Details">
                                                 <IconButton size="small" sx={{ color: '#3b82f6' }} onClick={() => handleViewBooking(booking)}><Eye size={17} /></IconButton>
                                             </Tooltip>
+                                            {canView && booking.isConfirmed && (
+                                                <Button size="small" onClick={() => handleBookingHistory(booking)}>
+                                                    History
+                                                </Button>
+                                            )}
                                             {canEdit && !isBookingClosedAndPaid(booking) && (
                                                 <Tooltip title="Edit Booking">
                                                     <IconButton size="small" sx={{ color: '#f59e0b' }} onClick={() => handleEdit(booking)}><Pencil size={17} /></IconButton>
@@ -7832,6 +7965,34 @@ window.onload = function() {
             </TableContainer>
 
             {/* ── Inline Staff Edit Dialog ── */}
+            <Dialog open={historyOpen} onClose={() => setHistoryOpen(false)} maxWidth="md" fullWidth>
+                <DialogTitle>Booking History — {historyTitle}</DialogTitle>
+                <DialogContent dividers>
+                    <p>{historyMessage}</p>
+                    {historyRows.map(row => (
+                        <div key={row.id} style={{borderBottom: "1px solid #ddd", padding: 12}}>
+                            <strong>{row.editorName}</strong>
+                            <p>{new Date(row.createdAt).toLocaleString("en-PK", {timeZone: "Asia/Karachi"})}</p>
+                            <p>Bill: Rs. {row.previousTotal} → {row.revisedTotal}</p>
+                            <p>Discount: Rs. {row.previousDiscount} → {row.revisedDiscount}</p>
+                            <p>Adjustment: Rs. {row.adjustment}</p>
+                            <p>Billing Account: {row.billingCustomerId}</p>
+                            <details>
+                                <summary>Previous details</summary>
+                                <pre style={{whiteSpace: "pre-wrap"}}>{JSON.stringify(row.beforeData?.items, null, 2)}</pre>
+                            </details>
+                            <details>
+                                <summary>Revised details</summary>
+                                <pre style={{whiteSpace: "pre-wrap"}}>{JSON.stringify(row.afterData?.items, null, 2)}</pre>
+                            </details>
+                        </div>
+                    ))}
+                </DialogContent>
+                <DialogActions>
+                    <Button onClick={() => setHistoryOpen(false)}>Close</Button>
+                </DialogActions>
+            </Dialog>
+
             <Dialog open={staffEditOpen} onClose={() => setStaffEditOpen(false)} maxWidth="sm" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
                 <DialogTitle sx={{ fontWeight: 700, borderBottom: '1px solid', borderColor: 'divider', pb: 2 }}>
                     <Box>

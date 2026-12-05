@@ -7,6 +7,38 @@ export async function submitWithDrWarning(url, options) {
 
     const data = await response.clone().json().catch(() => null);
 
+    if (data?.code === "BOOKING_CREDIT_WARNING") {
+        const w = data.warning;
+        const money = n => Number(n).toLocaleString("en-PK");
+
+        const message = [
+            "اہم اطلاع: بکنگ میں اضافی ادائیگی",
+            "",
+            `Booking: ${w.bookingNumber}`,
+            `گاہک: ${w.customerName}`,
+            `بلنگ اکاؤنٹ: ${w.billingName}`,
+            `نیا بل: Rs. ${money(w.revisedTotal)}`,
+            `ادا شدہ رقم: Rs. ${money(w.paid)}`,
+            `کل اضافی رقم: Rs. ${money(w.excess)}`,
+            `اضافی کریڈٹ: Rs. ${money(w.additionalCredit)}`,
+            "",
+            "براہ کرم رقم دوبارہ چیک کریں۔",
+            "کیا آپ بکنگ میں تبدیلی کی تصدیق کرتے ہیں؟"
+        ].join("\\n");
+
+        if (!window.confirm(message)) {
+            throw new Error("تبدیلی منسوخ کر دی گئی۔ کوئی رقم تبدیل نہیں ہوئی۔");
+        }
+
+        return submitWithDrWarning(url, {
+            ...options,
+            body: JSON.stringify({
+                ...JSON.parse(options.body),
+                bookingCreditConfirmation: w.confirmationKey
+            })
+        });
+    }
+
     if (data?.code !== "DR_BALANCE_WARNING") {
         return response;
     }
