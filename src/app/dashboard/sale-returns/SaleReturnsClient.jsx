@@ -319,6 +319,7 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                     <tr><td>Customer:</td><td style="text-align: right; font-weight: bold">${escapeCustomerHtml(ret.customer.name)}</td></tr>
                     ${ret.customer.fatherName ? `<tr><td>Father Name:</td><td style="text-align: right">${escapeCustomerHtml(ret.customer.fatherName)}</td></tr>` : ''}
                     <tr><td>M#</td><td style="text-align: right">${escapeCustomerHtml(ret.customer.measurementNo || "—")}</td></tr>
+                    ${ret.customer.address ? `<tr><td>Address:</td><td style="text-align: right">${escapeCustomerHtml(ret.customer.address)}</td></tr>` : ''}
                     <tr><td>Payment Mode:</td><td style="text-align: right">${ret.paymentMode === "LEDGER" ? "Balance Adjustment (No Cash Refund)" : ret.paymentMode === "CASH" ? "Cash Refund" : ret.paymentMode}</td></tr>
                     ${ret.bank ? `<tr><td>Bank:</td><td style="text-align: right">${ret.bank.name}</td></tr>` : ''}
                 </table>
@@ -462,6 +463,11 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                                                 <Typography variant="caption" color="text.secondary" display="block">S/O {ret.customer.fatherName}</Typography>
                                             )}
                                             <Box><Typography component="span" variant="caption" sx={{ bgcolor: "#e0e7ff", color: "#4338ca", px: 1, py: 0.2, borderRadius: 1, fontWeight: 700 }}>M# {ret.customer.measurementNo || "—"}</Typography></Box>
+                                {ret.customer.address && (
+                                    <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5, whiteSpace: "normal", overflowWrap: "anywhere" }}>
+                                        {ret.customer.address}
+                                    </Typography>
+                                )}
                                         </TableCell>
                                         <TableCell>{new Date(ret.returnDate).toLocaleDateString('en-GB')}</TableCell>
                                         <TableCell>{ret.paymentMode}</TableCell>
@@ -547,6 +553,11 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                                                 <span style={{ display: "block", marginTop: 3 }}>
                                                     <span style={{ background: "#e0e7ff", color: "#4338ca", padding: "2px 6px", borderRadius: 4, fontWeight: 700 }}>M# {selectedCustomer.measurementNo || "—"}</span>
                                                 </span>
+                                                {selectedCustomer.address && (
+                                                    <span style={{ display: "block", fontWeight: 400, fontSize: "0.78rem", marginTop: 5, whiteSpace: "normal", overflowWrap: "anywhere" }}>
+                                                        {selectedCustomer.address}
+                                                    </span>
+                                                )}
                                             </Typography>
                                         </Box>
                                         <Button variant="text" color="error" size="small" sx={{ minWidth: 'auto', p: 0.5, fontSize: '0.75rem' }} onClick={() => { setSelectedCustomer(null); setCustomerSearch(""); setCustomerResults([]); }}>Change</Button>
@@ -800,6 +811,11 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                                     <Typography variant="body2" color="text.secondary">S/O {selectedReturn.customer.fatherName}</Typography>
                                 )}
                                 <Box><Typography component="span" variant="caption" sx={{ bgcolor: "#e0e7ff", color: "#4338ca", px: 1, py: 0.2, borderRadius: 1, fontWeight: 700 }}>M# {selectedReturn.customer.measurementNo || "—"}</Typography></Box>
+                                {selectedReturn.customer.address && (
+                                    <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5, whiteSpace: "normal", overflowWrap: "anywhere" }}>
+                                        {selectedReturn.customer.address}
+                                    </Typography>
+                                )}
                             </Box>
                             <Grid container spacing={2} sx={{ mb: 2 }}>
                                 <Grid item xs={6}>

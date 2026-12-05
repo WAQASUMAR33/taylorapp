@@ -1176,9 +1176,9 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                                 sx={{
                                                     fontSize: "0.85rem",
                                                     color: "text.secondary",
-                                                    whiteSpace: "nowrap",
+                                                    whiteSpace: "normal", overflowWrap: "anywhere", lineHeight: 1.4,
                                                     overflow: "hidden",
-                                                    textOverflow: "ellipsis"
+                                                    minWidth: 0
                                                 }}
                                                 title={tx.address || ""}
                                             >
