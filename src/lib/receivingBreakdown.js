@@ -1,3 +1,5 @@
+import { phoneSearchConditions } from "@/lib/customerPhoneSearch.mjs";
+
 /**
  * Helper to compute receiving breakdown according to the business logic:
  * "Developer Notes - Receiving Logic:
@@ -33,7 +35,7 @@ export function buildSaleReturnWhere(baseWhere = {}, search = "") {
                 customer: {
                     OR: [
                         { name: { contains: q } },
-                        { phone: { contains: q } },
+                        ...phoneSearchConditions(q),
                         { code: { contains: q } },
                         { fatherName: { contains: q } },
                         { measurementNo: { contains: q } },

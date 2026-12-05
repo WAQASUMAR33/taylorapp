@@ -1,5 +1,8 @@
 "use client";
 
+import { matchesCustomerPhone } from "@/lib/customerPhoneSearch.mjs";
+
+
 import { submitWithDrWarning } from "@/lib/submitWithDrWarning";
 
 import { useState, useEffect } from "react";
@@ -305,7 +308,7 @@ export default function LedgerManagementClient({
             const measurementNo = (c.measurementNo || "").toLowerCase();
             return name.includes(q) ||
                    fatherName.includes(q) ||
-                   phone.includes(q) ||
+                   matchesCustomerPhone(phone, q) ||
                    code.includes(q) ||
                    address.includes(q) ||
                    measurementNo.includes(q);

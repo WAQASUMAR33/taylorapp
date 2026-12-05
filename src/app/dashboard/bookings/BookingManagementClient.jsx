@@ -1,4 +1,7 @@
 "use client";
+
+import { matchesCustomerPhone } from "@/lib/customerPhoneSearch.mjs";
+
 import { useRef as usePaymentLockRef } from "react";
 
 
@@ -992,7 +995,7 @@ export default function BookingManagementClient({ initialBookings, customers, pr
         if (!c) return false;
         const matchName = !customerSearchFilters.name || (c.name || "").toLowerCase().includes(customerSearchFilters.name.toLowerCase());
         const matchFather = !customerSearchFilters.fatherName || (c.fatherName || "").toLowerCase().includes(customerSearchFilters.fatherName.toLowerCase());
-        const matchPhone = !customerSearchFilters.phone || (c.phone || "").toLowerCase().includes(customerSearchFilters.phone.toLowerCase());
+        const matchPhone = !customerSearchFilters.phone || matchesCustomerPhone(c.phone, customerSearchFilters.phone);
         const matchAddress = !customerSearchFilters.address || (c.address || "").toLowerCase().includes(customerSearchFilters.address.toLowerCase());
         const matchMeas = !customerSearchFilters.measurementNo || (c.measurementNo || "").toLowerCase().includes(customerSearchFilters.measurementNo.toLowerCase());
         return matchName && matchFather && matchPhone && matchAddress && matchMeas;
@@ -1070,7 +1073,7 @@ export default function BookingManagementClient({ initialBookings, customers, pr
         if (!c) return false;
         const matchName = !billingSearchFilters.name || (c.name || "").toLowerCase().includes(billingSearchFilters.name.toLowerCase());
         const matchFather = !billingSearchFilters.fatherName || (c.fatherName || "").toLowerCase().includes(billingSearchFilters.fatherName.toLowerCase());
-        const matchPhone = !billingSearchFilters.phone || (c.phone || "").toLowerCase().includes(billingSearchFilters.phone.toLowerCase());
+        const matchPhone = !billingSearchFilters.phone || matchesCustomerPhone(c.phone, billingSearchFilters.phone);
         const matchAddress = !billingSearchFilters.address || (c.address || "").toLowerCase().includes(billingSearchFilters.address.toLowerCase());
         const matchMeas = !billingSearchFilters.measurementNo || (c.measurementNo || "").toLowerCase().includes(billingSearchFilters.measurementNo.toLowerCase());
         return matchName && matchFather && matchPhone && matchAddress && matchMeas;
@@ -2677,7 +2680,7 @@ window.onload = function() {
             return (
                 (c.name || "").toLowerCase().includes(q) ||
                 (c.fatherName || "").toLowerCase().includes(q) ||
-                (c.phone || "").toLowerCase().includes(q) ||
+                matchesCustomerPhone(c.phone, q) ||
                 (c.address || "").toLowerCase().includes(q) ||
                 (c.measurementNo || "").toLowerCase().includes(q)
             );
@@ -2819,7 +2822,7 @@ window.onload = function() {
 
         const matchName = !transferSearchFilters.name || (c.name || "").toLowerCase().includes(transferSearchFilters.name.toLowerCase());
         const matchFather = !transferSearchFilters.fatherName || (c.fatherName || "").toLowerCase().includes(transferSearchFilters.fatherName.toLowerCase());
-        const matchPhone = !transferSearchFilters.phone || (c.phone || "").toLowerCase().includes(transferSearchFilters.phone.toLowerCase());
+        const matchPhone = !transferSearchFilters.phone || matchesCustomerPhone(c.phone, transferSearchFilters.phone);
         const matchAddress = !transferSearchFilters.address || (c.address || "").toLowerCase().includes(transferSearchFilters.address.toLowerCase());
         const matchMeas = !transferSearchFilters.measurementNo || (c.measurementNo || "").toLowerCase().includes(transferSearchFilters.measurementNo.toLowerCase());
         return matchName && matchFather && matchPhone && matchAddress && matchMeas;
@@ -3746,7 +3749,7 @@ window.onload = function() {
         const q = (searchQuery || "").toLowerCase();
         const matchesSearch = !q ||
             (b.customer?.name || "").toLowerCase().includes(q) ||
-            (b.customer?.phone || "").toLowerCase().includes(q) ||
+            matchesCustomerPhone(b.customer?.phone, q) ||
             (b.customer?.address || "").toLowerCase().includes(q) ||
             (b.customer?.measurementNo || "").toLowerCase().includes(q) ||
             (b.branch?.name || "").toLowerCase().includes(q) ||
@@ -7334,7 +7337,7 @@ window.onload = function() {
                         return options.filter(c =>
                             (c.name || "").toLowerCase().includes(q) ||
                             (c.measurementNo || "").toLowerCase().includes(q) ||
-                            (c.phone || "").toLowerCase().includes(q) ||
+                            matchesCustomerPhone(c.phone, q) ||
                             (c.address || "").toLowerCase().includes(q)
                         );
                     }}

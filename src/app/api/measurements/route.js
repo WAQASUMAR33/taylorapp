@@ -1,3 +1,5 @@
+import { phoneSearchConditions } from "@/lib/customerPhoneSearch.mjs";
+
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 
@@ -39,7 +41,7 @@ export async function GET(req) {
             where.customer = {
                 OR: [
                     { name: { contains: search } },
-                    { phone: { contains: search } },
+                    ...phoneSearchConditions(search),
                     { address: { contains: search } },
                     { measurementNo: { contains: search } },
                     { fatherName: { contains: search } },

@@ -1,5 +1,8 @@
 "use client";
 
+import { matchesCustomerPhone } from "@/lib/customerPhoneSearch.mjs";
+
+
 import { useState, useMemo } from "react";
 import { useSession } from "next-auth/react";
 import { checkPermission } from "@/lib/permissions";
@@ -194,7 +197,7 @@ export default function SaleListClient({ initialBills, branches = [] }) {
             const matchSearch = !q ||
                 (bill.billNumber || "").toLowerCase().includes(q) ||
                 (bill.customer?.name || "").toLowerCase().includes(q) ||
-                (bill.customer?.phone || "").includes(q) ||
+                matchesCustomerPhone(bill.customer?.phone, q) ||
                 (bill.customer?.address || "").toLowerCase().includes(q) ||
                 (bill.items || []).some(i => (i.product?.name || "").toLowerCase().includes(q));
 

@@ -1,3 +1,5 @@
+import { phoneSearchConditions } from "@/lib/customerPhoneSearch.mjs";
+
 import { enforceDrWarning, drWarningResponse } from "@/lib/checkDrBalance";
 import { planBranchPayment } from "@/lib/planBranchPayment";
 import { recordBranchPaymentAllocation } from "@/lib/branchPaymentAllocation";
@@ -142,7 +144,7 @@ export async function GET(req) {
                         OR: [
                             { name: { contains: search } },
                             { fatherName: { contains: search } },
-                            { phone: { contains: search } },
+                            ...phoneSearchConditions(search),
                             { address: { contains: search } },
                             { measurementNo: { contains: search } }
                         ]
@@ -171,7 +173,7 @@ export async function GET(req) {
 
         if (searchPhone) {
             where.AND = where.AND || [];
-            where.AND.push({ customer: { phone: { contains: searchPhone } } });
+            where.AND.push({ customer: { OR: phoneSearchConditions(searchPhone) } });
         }
 
         // Fetch paginated entries and total count
@@ -323,7 +325,7 @@ export async function GET(req) {
                             OR: [
                                 { name: { contains: search } },
                                 { fatherName: { contains: search } },
-                                { phone: { contains: search } },
+                                ...phoneSearchConditions(search),
                                 { address: { contains: search } },
                                 { measurementNo: { contains: search } }
                             ]
@@ -352,7 +354,7 @@ export async function GET(req) {
 
             if (searchPhone) {
                 priorWhere.AND = priorWhere.AND || [];
-                priorWhere.AND.push({ customer: { phone: { contains: searchPhone } } });
+                priorWhere.AND.push({ customer: { OR: phoneSearchConditions(searchPhone) } });
             }
 
             priorWhere.AND = priorWhere.AND || [];

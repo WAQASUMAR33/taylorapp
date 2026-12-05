@@ -1,5 +1,12 @@
 "use client";
 
+import {
+    PHONE_COUNTRIES,
+    splitCustomerPhone,
+    formatCustomerPhone,
+    getWhatsAppPhone
+} from "@/lib/customerPhone.mjs";
+
 import { submitWithDrWarning } from "@/lib/submitWithDrWarning";
 
 import { ledgerAccountingDay, compareLedgerEntries } from "@/lib/ledgerChronology";
@@ -673,6 +680,10 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
         return (cats || []).length > 0 ? cats[0].id : null;
     };
 
+    const [phoneCountry, setPhoneCountry] = useState("PK");
+    const [phoneChanged, setPhoneChanged] = useState(false);
+    const originalPhoneRef = useRef("");
+
     const [formData, setFormData] = useState({
         name: "",
         fatherName: "",
@@ -685,6 +696,9 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
     });
 
     const resetForm = () => {
+        setPhoneCountry("PK");
+        setPhoneChanged(false);
+        originalPhoneRef.current = "";
         setFormData({
             name: "",
             fatherName: "",
@@ -722,8 +736,9 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
     const handleInputChange = (e) => {
         const { name, value } = e.target;
         if (name === "phone") {
-            if (value === "" || /^[0-9]+$/.test(value)) {
-                setFormData((prev) => ({ ...prev, [name]: value }));
+            if (/^[+\d\s().-]*$/.test(value)) {
+                setPhoneChanged(true);
+                setFormData((prev) => ({ ...prev, phone: value }));
             }
         } else {
             setFormData((prev) => ({ ...prev, [name]: value }));
@@ -775,6 +790,10 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
         }
 
         try {
+            const savedPhone = formData.id && !phoneChanged
+                ? originalPhoneRef.current
+                : formatCustomerPhone(formData.phone, phoneCountry);
+
             let imageUrl = formData.image || null;
 
             // Upload new image if selected
@@ -801,6 +820,7 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     ...formData,
+                    phone: savedPhone,
                     ...(Number(formData.accountCategoryId) === 364 ? {
                         balance: undefined,
                         openingBalances: isAdmin
@@ -901,13 +921,17 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
     };
 
     const handleEdit = (customer) => {
+        const phoneDetails = splitCustomerPhone(customer.phone);
+        originalPhoneRef.current = customer.phone ?? null;
+        setPhoneCountry(phoneDetails.country);
+        setPhoneChanged(false);
         const hasMeasNo = Boolean(customer.measurementNo && customer.measurementNo.trim());
         setFormData({
             id: customer.id,
             name: customer.name,
             fatherName: customer.fatherName || "",
             measurementNo: customer.measurementNo || "",
-            phone: customer.phone || "",
+            phone: phoneDetails.phone,
             address: customer.address || "",
             code: customer.code || "",
             accountCategoryId: customer.accountCategoryId || (categories.length > 0 ? categories[0].id : null),
@@ -1386,22 +1410,7 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                 throw new Error("Account balance differs from ledger history. Please verify before sharing.");
             }
 
-            const rawPhone = String(customer.phone || "").trim();
-            let phone = rawPhone.replace(/\D/g, "");
-
-            if (phone.startsWith("00")) {
-                phone = phone.slice(2);
-            } else if (!rawPhone.startsWith("+")) {
-                if (phone.startsWith("0")) {
-                    phone = "92" + phone.slice(1);
-                } else if (/^3\d{9}$/.test(phone)) {
-                    phone = "92" + phone;
-                }
-            }
-
-            if (!/^[1-9]\d{9,14}$/.test(phone)) {
-                phone = "";
-            }
+            const phone = getWhatsAppPhone(customer.phone);
 
             const encoded = encodeURIComponent(lines.join("\n"));
 
@@ -2792,29 +2801,68 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                             </Box>
                         </Grid>
 
-                        {/* Phone */}
+                        {/* International Phone */}
                         <Grid size={{ xs: 12, md: 4 }}>
-                            <TextField
-                                fullWidth
-                                size="small"
-                                label="Phone Number"
-                                name="phone"
-                                placeholder="03001234567"
-                                value={formData.phone}
-                                onChange={handleInputChange}
-                                variant="outlined"
-                                InputProps={{
-                                    startAdornment: (
-                                        <InputAdornment position="start">
-                                            <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
-                                                <Typography sx={{ fontSize: "0.95rem", lineHeight: 1 }}>🇵🇰</Typography>
-                                                <Typography variant="body2" fontWeight={600}>+92</Typography>
-                                                <Divider orientation="vertical" flexItem sx={{ mx: 0.5, height: 16 }} />
-                                            </Box>
-                                        </InputAdornment>
-                                    ),
-                                }}
-                            />
+                            <Box sx={{ display: "flex", gap: 1 }}>
+                                <Autocomplete
+                                    size="small"
+                                    disableClearable
+                                    autoHighlight
+                                    options={PHONE_COUNTRIES}
+                                    value={PHONE_COUNTRIES.find(
+                                        c => c.country === phoneCountry
+                                    ) || PHONE_COUNTRIES[0]}
+                                    isOptionEqualToValue={(a, b) =>
+                                        a.country === b.country
+                                    }
+                                    getOptionKey={option => option.country}
+                                    getOptionLabel={option => `${option.country} ${option.code}`}
+                                    filterOptions={(options, state) => {
+                                        const q = state.inputValue.toLowerCase().trim();
+                                        return options.filter(option =>
+                                            `${option.name} ${option.code} ${option.country}`
+                                                .toLowerCase().includes(q)
+                                        );
+                                    }}
+                                    onChange={(_, option) => {
+                                        if (option) {
+                                            setPhoneCountry(option.country);
+                                            setPhoneChanged(true);
+                                        }
+                                    }}
+                                    renderOption={(props, option) => {
+                                        const { key, ...rest } = props;
+                                        return (
+                                            <li key={key} {...rest}>
+                                                {option.name} ({option.code})
+                                            </li>
+                                        );
+                                    }}
+                                    renderInput={params => (
+                                        <TextField
+                                            {...params}
+                                            label="Code"
+                                        />
+                                    )}
+                                    sx={{ width: 140, flexShrink: 0 }}
+                                    slotProps={{
+                                        paper: { sx: { minWidth: 260 } }
+                                    }}
+                                />
+                                <TextField
+                                    fullWidth
+                                    size="small"
+                                    label="Phone Number"
+                                    name="phone"
+                                    type="tel"
+                                    placeholder={phoneCountry === "PK"
+                                        ? "03001234567"
+                                        : "Phone number"}
+                                    value={formData.phone}
+                                    onChange={handleInputChange}
+                                    variant="outlined"
+                                />
+                            </Box>
                         </Grid>
 
                         {Number(formData.accountCategoryId) === 364 ? (

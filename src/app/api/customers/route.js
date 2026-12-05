@@ -1,3 +1,5 @@
+import { phoneSearchConditions } from "@/lib/customerPhoneSearch.mjs";
+
 import {
     parseOpeningBalance,
     setCustomerOpeningBalance
@@ -271,7 +273,7 @@ export async function GET(req) {
                 OR: [
                     { name: { contains: search } },
                     { fatherName: { contains: search } },
-                    { phone: { contains: search } },
+                    ...phoneSearchConditions(search),
                     { address: { contains: search } },
                     { measurementNo: { contains: search } },
                     { code: { contains: search } }
@@ -295,7 +297,7 @@ export async function GET(req) {
         }
 
         if (phoneFilter) {
-            where.AND.push({ phone: { contains: phoneFilter } });
+            where.AND.push({ OR: phoneSearchConditions(phoneFilter) });
         }
 
         if (addressFilter) {

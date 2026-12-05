@@ -1,3 +1,5 @@
+import { phoneSearchConditions } from "@/lib/customerPhoneSearch.mjs";
+
 import { checkPermission } from "@/lib/permissions";
 import { pakistanDateRange } from "@/lib/pakistanDates";
 import { buildRosterBranchSummary } from "@/lib/rosterBranchSummary";
@@ -72,7 +74,7 @@ export async function GET(req) {
                     customer: {
                         OR: [
                             { name: { contains: search } },
-                            { phone: { contains: search } },
+                            ...phoneSearchConditions(search),
                             { code: { contains: search } },
                             { fatherName: { contains: search } },
                             { measurementNo: { contains: search } },

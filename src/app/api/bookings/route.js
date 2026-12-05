@@ -1,3 +1,5 @@
+import { phoneSearchConditions } from "@/lib/customerPhoneSearch.mjs";
+
 import { enforceDrWarning, drWarningResponse } from "@/lib/checkDrBalance";
 import { adjustCustomerBranchBalance } from "@/lib/customerBranchAccounting";
 import { NextResponse } from "next/server";
@@ -342,7 +344,7 @@ export async function GET(req) {
             where.OR = [
                 { bookingNumber: { contains: q } },
                 { customer: { name: { contains: q } } },
-                { customer: { phone: { contains: q } } },
+                ...phoneSearchConditions(q).map(condition => ({ customer: condition })),
                 { customer: { address: { contains: q } } },
                 { customer: { measurementNo: { contains: q } } },
             ];

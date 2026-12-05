@@ -1,5 +1,7 @@
 "use client";
 
+import { getWhatsAppPhone } from "@/lib/customerPhone.mjs";
+
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
@@ -533,11 +535,7 @@ export default function MeasurementManagementClient({ initialMeasurements = [], 
 
     const handleShareWhatsApp = (m) => {
         const text = formatMeasurementText(m);
-        const rawPhone = m.customer?.phone?.replace(/[^0-9]/g, "") || "";
-        let waPhone = "";
-        if (rawPhone) {
-            waPhone = rawPhone.startsWith("92") ? rawPhone : "92" + rawPhone.replace(/^0/, "");
-        }
+        const waPhone = getWhatsAppPhone(m.customer?.phone);
         const encoded = encodeURIComponent(text);
         const url = waPhone ? `https://wa.me/${waPhone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
         window.open(url, "_blank");
