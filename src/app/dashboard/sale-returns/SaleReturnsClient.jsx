@@ -318,7 +318,7 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                     <tr><td>Return Date:</td><td style="text-align: right">${fmt(ret.returnDate)}</td></tr>
                     <tr><td>Customer:</td><td style="text-align: right; font-weight: bold">${escapeCustomerHtml(ret.customer.name)}</td></tr>
                     ${ret.customer.fatherName ? `<tr><td>Father Name:</td><td style="text-align: right">${escapeCustomerHtml(ret.customer.fatherName)}</td></tr>` : ''}
-                    <tr><td>Measurement No:</td><td style="text-align: right">${escapeCustomerHtml(ret.customer.measurementNo || "—")}</td></tr>
+                    <tr><td>M#</td><td style="text-align: right">${escapeCustomerHtml(ret.customer.measurementNo || "—")}</td></tr>
                     <tr><td>Payment Mode:</td><td style="text-align: right">${ret.paymentMode === "LEDGER" ? "Balance Adjustment (No Cash Refund)" : ret.paymentMode === "CASH" ? "Cash Refund" : ret.paymentMode}</td></tr>
                     ${ret.bank ? `<tr><td>Bank:</td><td style="text-align: right">${ret.bank.name}</td></tr>` : ''}
                 </table>
@@ -461,7 +461,7 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                                             {ret.customer.fatherName && (
                                                 <Typography variant="caption" color="text.secondary" display="block">S/O {ret.customer.fatherName}</Typography>
                                             )}
-                                            <Typography variant="caption" color="text.secondary" display="block">Measurement No: {ret.customer.measurementNo || "—"}</Typography>
+                                            <Box><Typography component="span" variant="caption" sx={{ bgcolor: "#e0e7ff", color: "#4338ca", px: 1, py: 0.2, borderRadius: 1, fontWeight: 700 }}>M# {ret.customer.measurementNo || "—"}</Typography></Box>
                                         </TableCell>
                                         <TableCell>{new Date(ret.returnDate).toLocaleDateString('en-GB')}</TableCell>
                                         <TableCell>{ret.paymentMode}</TableCell>
@@ -544,7 +544,9 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                                                 {selectedCustomer.fatherName && (
                                                     <span style={{ display: "block", fontWeight: 400 }}>S/O {selectedCustomer.fatherName}</span>
                                                 )}
-                                                <span style={{ display: "block", fontWeight: 400 }}>Measurement No: {selectedCustomer.measurementNo || "—"}</span>
+                                                <span style={{ display: "block", marginTop: 3 }}>
+                                                    <span style={{ background: "#e0e7ff", color: "#4338ca", padding: "2px 6px", borderRadius: 4, fontWeight: 700 }}>M# {selectedCustomer.measurementNo || "—"}</span>
+                                                </span>
                                             </Typography>
                                         </Box>
                                         <Button variant="text" color="error" size="small" sx={{ minWidth: 'auto', p: 0.5, fontSize: '0.75rem' }} onClick={() => { setSelectedCustomer(null); setCustomerSearch(""); setCustomerResults([]); }}>Change</Button>
@@ -797,7 +799,7 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                                 {selectedReturn.customer.fatherName && (
                                     <Typography variant="body2" color="text.secondary">S/O {selectedReturn.customer.fatherName}</Typography>
                                 )}
-                                <Typography variant="body2" color="text.secondary">Measurement No: {selectedReturn.customer.measurementNo || "—"}</Typography>
+                                <Box><Typography component="span" variant="caption" sx={{ bgcolor: "#e0e7ff", color: "#4338ca", px: 1, py: 0.2, borderRadius: 1, fontWeight: 700 }}>M# {selectedReturn.customer.measurementNo || "—"}</Typography></Box>
                             </Box>
                             <Grid container spacing={2} sx={{ mb: 2 }}>
                                 <Grid item xs={6}>

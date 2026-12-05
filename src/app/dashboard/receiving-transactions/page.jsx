@@ -116,7 +116,7 @@ export default async function ReceivingTransactionsPage() {
 
             const fatherName = rec.customer?.fatherName || "";
             const measurementNo = rec.customer?.measurementNo || "";
-            const accountOver = [fatherName ? `S/O ${fatherName}` : "", `Measurement No: ${measurementNo || "—"}`].filter(Boolean).join(" · ");
+            const accountOver = [fatherName ? `S/O ${fatherName}` : "", `M# ${measurementNo || "—"}`].filter(Boolean).join(" · ");
 
             const rawPending = rec.booking?.remainingAmount !== undefined && rec.booking?.remainingAmount !== null
                 ? parseFloat(rec.booking.remainingAmount.toString())

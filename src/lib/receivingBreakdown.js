@@ -81,7 +81,7 @@ export function mapSaleReturnToTransaction(ret) {
 
     const fatherName = ret.customer?.fatherName || "";
     const measurementNo = ret.customer?.measurementNo || "";
-    const accountOver = [fatherName ? `S/O ${fatherName}` : "", `Measurement No: ${measurementNo || "—"}`].filter(Boolean).join(" · ");
+    const accountOver = [fatherName ? `S/O ${fatherName}` : "", `M# ${measurementNo || "—"}`].filter(Boolean).join(" · ");
 
     const itemsSummary = (ret.items || [])
         .map(i => `${i.product?.name || 'Product'} (x${i.quantity})`)

@@ -974,9 +974,10 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                         key={tx.id || idx}
                                         sx={{
                                             display: "grid",
-                                            gridTemplateColumns: "170px 115px 165px 145px 135px 1fr 95px 145px",
+                                            gridTemplateColumns: "155px 105px 165px minmax(175px, 1fr) minmax(130px, 0.8fr) minmax(210px, 1.8fr) 105px 125px",
+                                            columnGap: 1.5,
                                             alignItems: "center",
-                                            py: 2,
+                                            py: 1.5,
                                             px: 2.5,
                                             borderBottom: idx === transactions.length - 1 ? "none" : "1px solid",
                                             borderColor: isDark ? "rgba(255,255,255,0.06)" : "#f1f5f9",
@@ -1035,7 +1036,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                             <Typography
                                                 sx={{
                                                     fontWeight: 700,
-                                                    fontSize: "0.84rem",
+                                                    fontSize: "0.88rem",
                                                     color: "text.primary",
                                                     lineHeight: 1.2
                                                 }}
@@ -1044,7 +1045,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                             </Typography>
                                             <Typography
                                                 sx={{
-                                                    fontSize: "0.73rem",
+                                                    fontSize: "0.8rem",
                                                     color: "text.secondary",
                                                     mt: 0.25,
                                                     lineHeight: 1.2
@@ -1059,7 +1060,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                             <Typography
                                                 sx={{
                                                     fontWeight: 700,
-                                                    fontSize: "0.85rem",
+                                                    fontSize: "0.9rem",
                                                     color: tx.isReturn ? "#dc2626" : "text.primary",
                                                     lineHeight: 1.2
                                                 }}
@@ -1068,7 +1069,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                             </Typography>
                                             <Typography
                                                 sx={{
-                                                    fontSize: "0.74rem",
+                                                    fontSize: "0.8rem",
                                                     color: "text.secondary",
                                                     mt: 0.25,
                                                     lineHeight: 1.2
@@ -1079,7 +1080,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
 
                                             {!tx.isReturn && (
                                                 <Typography sx={{
-                                                    fontSize: "0.72rem",
+                                                    fontSize: "0.78rem",
                                                     color: "text.secondary",
                                                     mt: 0.5
                                                 }}>
@@ -1095,7 +1096,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                                 tx.source?.toUpperCase() !== "TRANSFER" &&
                                                 !tx.branchAllocations?.length && (
                                                 <Typography sx={{
-                                                    fontSize: "0.7rem",
+                                                    fontSize: "0.76rem",
                                                     color: "text.secondary"
                                                 }}>
                                                     Allocation not recorded
@@ -1108,7 +1109,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                                         <Typography
                                                             key={a.owningBranchId}
                                                             sx={{
-                                                                fontSize: "0.72rem",
+                                                                fontSize: "0.78rem",
                                                                 color: "text.secondary",
                                                                 lineHeight: 1.4
                                                             }}
@@ -1124,27 +1125,39 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                             )}
                                         </Box>
 
-                                        {/* Col 4: Customer Name & Phone / Code */}
-                                        <Box>
-                                            <Typography
-                                                sx={{
-                                                    fontWeight: 700,
-                                                    fontSize: "0.88rem",
-                                                    color: "text.primary",
-                                                    lineHeight: 1.2
-                                                }}
-                                            >
+                                        {/* Col 4: Customer Identification */}
+                                        <Box sx={{ minWidth: 0 }}>
+                                            <Typography sx={{
+                                                fontWeight: 700,
+                                                fontSize: "0.95rem",
+                                                color: "text.primary",
+                                                lineHeight: 1.35,
+                                                overflowWrap: "anywhere"
+                                            }}>
                                                 {tx.accountName}
                                             </Typography>
-                                            <Typography
-                                                sx={{
-                                                    fontSize: "0.73rem",
+                                            {tx.fatherName && (
+                                                <Typography sx={{
+                                                    fontSize: "0.8rem",
                                                     color: "text.secondary",
-                                                    mt: 0.25,
-                                                    lineHeight: 1.2
-                                                }}
-                                            >
-                                                {tx.accountOver}
+                                                    lineHeight: 1.4,
+                                                    overflowWrap: "anywhere"
+                                                }}>
+                                                    S/O {tx.fatherName}
+                                                </Typography>
+                                            )}
+                                            <Typography component="span" sx={{
+                                                display: "inline-block",
+                                                bgcolor: "#e0e7ff",
+                                                color: "#4338ca",
+                                                px: 0.8,
+                                                py: 0.15,
+                                                mt: 0.4,
+                                                borderRadius: 1,
+                                                fontSize: "0.78rem",
+                                                fontWeight: 700
+                                            }}>
+                                                M# {tx.measurementNo || "—"}
                                             </Typography>
                                         </Box>
 
@@ -1161,7 +1174,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                             />
                                             <Typography
                                                 sx={{
-                                                    fontSize: "0.82rem",
+                                                    fontSize: "0.85rem",
                                                     color: "text.secondary",
                                                     whiteSpace: "nowrap",
                                                     overflow: "hidden",
@@ -1177,7 +1190,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                         <Box sx={{ pr: 1.5 }}>
                                             <Typography
                                                 sx={{
-                                                    fontSize: "0.84rem",
+                                                    fontSize: "0.88rem",
                                                     color: "text.secondary",
                                                     lineHeight: 1.35,
                                                     wordBreak: "break-word"
