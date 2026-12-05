@@ -53,6 +53,20 @@ export async function POST(req) {
             return NextResponse.json({ error: "Customer, total amount, and items are required" }, { status: 400 });
         }
 
+        if (!["CASH", "LEDGER"].includes(paymentMode)) {
+            return NextResponse.json(
+                { error: "Select Cash Refund or Balance Adjustment" },
+                { status: 400 }
+            );
+        }
+
+        if (bankId) {
+            return NextResponse.json(
+                { error: "Bank refunds are not supported for new returns" },
+                { status: 400 }
+            );
+        }
+
         const resolvedBranchId = writeBranchId(session, branchId) || 1;
 
         const result = await prisma.$transaction(async (tx) => {

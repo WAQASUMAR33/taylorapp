@@ -32,7 +32,7 @@ import {
 } from "@mui/material";
 import { Plus, Search, Eye, Trash2, RotateCcw, Printer } from "lucide-react";
 
-export default function SaleReturnsClient({ initialReturns, customers, products, banks, branches = [] }) {
+export default function SaleReturnsClient({ initialReturns, customers, products, branches = [] }) {
     const { data: session } = useSession();
     const isAdmin = String(session?.user?.role || "").trim().toUpperCase() === "ADMIN" || Boolean(session?.user?.isAdmin);
     const userBranchId = session?.user?.branchId;
@@ -115,8 +115,7 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
     };
 
     const [returnDate, setReturnDate] = useState(new Date().toISOString().split('T')[0]);
-    const [paymentMode, setPaymentMode] = useState("CASH");
-    const [selectedBankId, setSelectedBankId] = useState("");
+    const [paymentMode, setPaymentMode] = useState("LEDGER");
     const [notes, setNotes] = useState("");
     const [items, setItems] = useState([
         { id: Date.now(), productId: "", quantity: 1, unitPrice: 0, totalPrice: 0 }
@@ -168,10 +167,6 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
             triggerAlert("Please select a customer", "error");
             return;
         }
-        if (paymentMode === "BANK" && !selectedBankId) {
-            triggerAlert("Please select a bank account", "error");
-            return;
-        }
 
         const validItems = items.filter(i => i.productId && parseFloat(i.quantity) > 0);
         if (validItems.length === 0) {
@@ -184,7 +179,7 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
             returnDate,
             totalAmount: grandTotal,
             paymentMode,
-            bankId: paymentMode === "BANK" ? selectedBankId : null,
+            bankId: null,
             branchId: parseInt(selectedBranchId) || (session?.user?.branchId || 1),
             notes,
             items: validItems.map(i => ({
@@ -219,8 +214,7 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
             setCustomerSearch("");
             setNotes("");
             setItems([{ id: Date.now(), productId: "", quantity: 1, unitPrice: 0, totalPrice: 0 }]);
-            setPaymentMode("CASH");
-            setSelectedBankId("");
+            setPaymentMode("LEDGER");
         } catch (err) {
             triggerAlert(err.message, "error");
         }
@@ -312,7 +306,7 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                     <tr><td>Return No:</td><td style="text-align: right">#${ret.returnNumber}</td></tr>
                     <tr><td>Return Date:</td><td style="text-align: right">${fmt(ret.returnDate)}</td></tr>
                     <tr><td>Customer:</td><td style="text-align: right; font-weight: bold">${ret.customer.name}</td></tr>
-                    <tr><td>Payment Mode:</td><td style="text-align: right">${ret.paymentMode}</td></tr>
+                    <tr><td>Payment Mode:</td><td style="text-align: right">${ret.paymentMode === "LEDGER" ? "Balance Adjustment (No Cash Refund)" : ret.paymentMode === "CASH" ? "Cash Refund" : ret.paymentMode}</td></tr>
                     ${ret.bank ? `<tr><td>Bank:</td><td style="text-align: right">${ret.bank.name}</td></tr>` : ''}
                 </table>
                 <div style="border-bottom: 1px dashed #000; margin: 6px 0"></div>
@@ -332,7 +326,7 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
             <div style="border-bottom: 1px dashed #000; margin: 8px 0"></div>
             <table style="width: 100%">
                 <tr>
-                    <td style="font-size: 11px; font-weight: bold">Refund Amount:</td>
+                    <td style="font-size: 11px; font-weight: bold">Return Amount:</td>
                     <td style="font-size: 11px; font-weight: bold; text-align: right; color: #dc2626">Rs. ${parseFloat(ret.totalAmount).toLocaleString()}</td>
                 </tr>
             </table>
@@ -432,7 +426,7 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                             <TableCell>Date</TableCell>
                             <TableCell>Payment Mode</TableCell>
                             <TableCell align="center">Returned Qty</TableCell>
-                            <TableCell align="right">Refund Amount</TableCell>
+                            <TableCell align="right">Return Amount</TableCell>
                             <TableCell align="center">Actions</TableCell>
                         </TableRow>
                     </TableHead>
@@ -641,29 +635,12 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                                         onChange={(e) => setPaymentMode(e.target.value)}
                                     >
                                         <MenuItem value="CASH">Cash Refund</MenuItem>
-                                        <MenuItem value="BANK">Bank Transfer Refund</MenuItem>
-                                        <MenuItem value="LEDGER">Adjust Customer Balance</MenuItem>
+
+                                        <MenuItem value="LEDGER">Balance Adjustment (No Cash Refund)</MenuItem>
                                     </Select>
                                 </FormControl>
                             </Box>
 
-                            {/* Bank select (conditional) */}
-                            {paymentMode === "BANK" && (
-                                <Box sx={{ flex: 1, minWidth: '150px' }}>
-                                    <FormControl fullWidth size="small">
-                                        <InputLabel>Refund Bank</InputLabel>
-                                        <Select
-                                            label="Refund Bank"
-                                            value={selectedBankId}
-                                            onChange={(e) => setSelectedBankId(e.target.value)}
-                                        >
-                                            {banks.map(b => (
-                                                <MenuItem key={b.id} value={b.id}>{b.name}</MenuItem>
-                                            ))}
-                                        </Select>
-                                    </FormControl>
-                                </Box>
-                            )}
                         </Box>
 
                         {/* Row 3: Returned Products */}
@@ -736,7 +713,7 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                             </Box>
                         </Box>
 
-                        {/* Row 4: Notes & Refund Total */}
+                        {/* Row 4: Notes & Return Total */}
                         <Box sx={{ display: 'flex', gap: 3, flexWrap: { xs: 'wrap', sm: 'nowrap' }, width: '100%', alignItems: 'stretch' }}>
                             <Box sx={{ flex: 2, minWidth: '300px' }}>
                                 <TextField
@@ -764,7 +741,7 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                                     minHeight: '90px'
                                 }}>
                                     <Typography variant="caption" fontWeight="bold" sx={{ color: 'error.main', textTransform: 'uppercase', letterSpacing: 0.5 }}>
-                                        Refund Total
+                                        Return Total
                                     </Typography>
                                     <Typography variant="h4" fontWeight="bold" sx={{ color: 'error.main', mt: 0.5 }}>
                                         Rs. {grandTotal.toLocaleString()}
@@ -831,7 +808,7 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                             </TableContainer>
 
                             <Box sx={{ mb: 2, textAlign: 'right' }}>
-                                <Typography variant="caption" color="textSecondary" display="block">Refund Total</Typography>
+                                <Typography variant="caption" color="textSecondary" display="block">Return Total</Typography>
                                 <Typography variant="h6" fontWeight="bold" color="error.main">Rs. {selectedReturn.totalAmount.toLocaleString()}</Typography>
                             </Box>
 

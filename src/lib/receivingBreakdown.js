@@ -5,11 +5,12 @@
  *  Formula:
  *  Total Receiving = Product Receiving + Stitching Receiving + Ledger Receiving.
  *  Sale returns:
- *  Subtracted from Total Receiving, Product Receiving, and Cash/Bank."
+ *  Only monetary refunds are subtracted from receiving totals."
  */
 
 export function buildSaleReturnWhere(baseWhere = {}, search = "") {
     const saleReturnWhere = {
+        paymentMode: { in: ["CASH", "BANK"] },
         customer: {
             name: { not: "Cash Account" }
         }
