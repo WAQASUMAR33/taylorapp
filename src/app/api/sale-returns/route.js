@@ -20,7 +20,7 @@ export async function GET(req) {
         const returns = await prisma.sale_return.findMany({
             where,
             include: {
-                customer: { select: { id: true, name: true, phone: true, address: true } },
+                customer: { select: { id: true, name: true, phone: true, address: true, fatherName: true, measurementNo: true } },
                 bank: { select: { id: true, name: true } },
                 branch: { select: { id: true, name: true, code: true, slogan: true, phone: true, address: true, logo: true } },
                 items: {

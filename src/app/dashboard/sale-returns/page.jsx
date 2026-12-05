@@ -20,7 +20,7 @@ export default async function SaleReturnsPage() {
         prisma.sale_return.findMany({
             where: bid !== null ? { branchId: bid } : undefined,
             include: {
-                customer: { select: { id: true, name: true, phone: true, address: true } },
+                customer: { select: { id: true, name: true, phone: true, address: true, fatherName: true, measurementNo: true } },
                 bank: { select: { id: true, name: true } },
                 branch: { select: { id: true, name: true, code: true, slogan: true, phone: true, address: true, logo: true, notes: true } },
                 items: {
@@ -32,7 +32,7 @@ export default async function SaleReturnsPage() {
             orderBy: { returnDate: "desc" }
         }),
         prisma.customer.findMany({
-            select: { id: true, name: true, phone: true, address: true },
+            select: { id: true, name: true, phone: true, address: true, fatherName: true, measurementNo: true },
             orderBy: { name: "asc" }
         }),
         prisma.product.findMany({

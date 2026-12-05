@@ -32,6 +32,16 @@ import {
 } from "@mui/material";
 import { Plus, Search, Eye, Trash2, RotateCcw, Printer } from "lucide-react";
 
+
+function escapeCustomerHtml(value) {
+    return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
 export default function SaleReturnsClient({ initialReturns, customers, products, branches = [] }) {
     const { data: session } = useSession();
     const isAdmin = String(session?.user?.role || "").trim().toUpperCase() === "ADMIN" || Boolean(session?.user?.isAdmin);
@@ -224,7 +234,8 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
     const filteredReturns = useMemo(() => {
         return returns.filter(r => {
             const matchesQuery = r.returnNumber.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                r.customer.name.toLowerCase().includes(searchQuery.toLowerCase());
+                [r.customer.name, r.customer.fatherName, r.customer.measurementNo]
+                    .some(value => String(value || "").toLowerCase().includes(searchQuery.toLowerCase()));
             
             const rDate = new Date(r.returnDate);
             let matchesFrom = true;
@@ -305,7 +316,9 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                 <table style="width: 100%">
                     <tr><td>Return No:</td><td style="text-align: right">#${ret.returnNumber}</td></tr>
                     <tr><td>Return Date:</td><td style="text-align: right">${fmt(ret.returnDate)}</td></tr>
-                    <tr><td>Customer:</td><td style="text-align: right; font-weight: bold">${ret.customer.name}</td></tr>
+                    <tr><td>Customer:</td><td style="text-align: right; font-weight: bold">${escapeCustomerHtml(ret.customer.name)}</td></tr>
+                    ${ret.customer.fatherName ? `<tr><td>Father Name:</td><td style="text-align: right">${escapeCustomerHtml(ret.customer.fatherName)}</td></tr>` : ''}
+                    <tr><td>Measurement No:</td><td style="text-align: right">${escapeCustomerHtml(ret.customer.measurementNo || "—")}</td></tr>
                     <tr><td>Payment Mode:</td><td style="text-align: right">${ret.paymentMode === "LEDGER" ? "Balance Adjustment (No Cash Refund)" : ret.paymentMode === "CASH" ? "Cash Refund" : ret.paymentMode}</td></tr>
                     ${ret.bank ? `<tr><td>Bank:</td><td style="text-align: right">${ret.bank.name}</td></tr>` : ''}
                 </table>
@@ -443,7 +456,13 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                                 return (
                                     <TableRow key={ret.id}>
                                         <TableCell style={{ fontWeight: 700, color: '#f59e0b' }}>#{ret.returnNumber}</TableCell>
-                                        <TableCell style={{ fontWeight: 600 }}>{ret.customer.name}</TableCell>
+                                        <TableCell>
+                                            <Typography variant="body2" fontWeight={600}>{ret.customer.name}</Typography>
+                                            {ret.customer.fatherName && (
+                                                <Typography variant="caption" color="text.secondary" display="block">S/O {ret.customer.fatherName}</Typography>
+                                            )}
+                                            <Typography variant="caption" color="text.secondary" display="block">Measurement No: {ret.customer.measurementNo || "—"}</Typography>
+                                        </TableCell>
                                         <TableCell>{new Date(ret.returnDate).toLocaleDateString('en-GB')}</TableCell>
                                         <TableCell>{ret.paymentMode}</TableCell>
                                         <TableCell align="center">{totalQty}</TableCell>
@@ -521,7 +540,11 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                                                 {selectedCustomer.name.charAt(0).toUpperCase()}
                                             </Box>
                                             <Typography variant="body2" fontWeight="bold" sx={{ color: 'text.primary', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '200px' }}>
-                                                {selectedCustomer.name} {selectedCustomer.phone ? `(${selectedCustomer.phone})` : ''}
+                                                {selectedCustomer.name}
+                                                {selectedCustomer.fatherName && (
+                                                    <span style={{ display: "block", fontWeight: 400 }}>S/O {selectedCustomer.fatherName}</span>
+                                                )}
+                                                <span style={{ display: "block", fontWeight: 400 }}>Measurement No: {selectedCustomer.measurementNo || "—"}</span>
                                             </Typography>
                                         </Box>
                                         <Button variant="text" color="error" size="small" sx={{ minWidth: 'auto', p: 0.5, fontSize: '0.75rem' }} onClick={() => { setSelectedCustomer(null); setCustomerSearch(""); setCustomerResults([]); }}>Change</Button>
@@ -771,6 +794,10 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                             <Box sx={{ mb: 2 }}>
                                 <Typography variant="caption" color="textSecondary" display="block">Customer Name</Typography>
                                 <Typography variant="body1" fontWeight="bold">{selectedReturn.customer.name}</Typography>
+                                {selectedReturn.customer.fatherName && (
+                                    <Typography variant="body2" color="text.secondary">S/O {selectedReturn.customer.fatherName}</Typography>
+                                )}
+                                <Typography variant="body2" color="text.secondary">Measurement No: {selectedReturn.customer.measurementNo || "—"}</Typography>
                             </Box>
                             <Grid container spacing={2} sx={{ mb: 2 }}>
                                 <Grid item xs={6}>

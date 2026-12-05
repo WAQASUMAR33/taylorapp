@@ -75,6 +75,7 @@ export async function GET(req) {
                             { phone: { contains: search } },
                             { code: { contains: search } },
                             { fatherName: { contains: search } },
+                            { measurementNo: { contains: search } },
                             { address: { contains: search } }
                         ]
                     }
@@ -199,18 +200,9 @@ export async function GET(req) {
                 if (match) bookingNum = match[1];
             }
 
-            let accountOver = "";
-            if (rec.customer?.phone && rec.customer.phone.trim().length >= 4) {
-                const cleanPhone = rec.customer.phone.trim();
-                accountOver = `over ${cleanPhone.slice(-4)}`;
-            } else if (rec.customer?.code) {
-                const cleanCode = rec.customer.code.replace(/^CUST-/i, "");
-                accountOver = `over ${cleanCode}`;
-            } else if (rec.customer?.id) {
-                accountOver = `over ${rec.customer.id}`;
-            } else {
-                accountOver = "over --";
-            }
+            const fatherName = rec.customer?.fatherName || "";
+            const measurementNo = rec.customer?.measurementNo || "";
+            const accountOver = [fatherName ? `S/O ${fatherName}` : "", `Measurement No: ${measurementNo || "—"}`].filter(Boolean).join(" · ");
 
             const rawPending = rec.booking?.remainingAmount !== undefined && rec.booking?.remainingAmount !== null
                 ? parseFloat(rec.booking.remainingAmount.toString())
@@ -279,6 +271,8 @@ export async function GET(req) {
                 sourceRef,
                 accountName: rec.customer?.name || "Customer",
                 accountOver,
+                fatherName,
+                measurementNo,
                 address: rec.customer?.address || "",
                 description: actualDescription,
                 rawDescription: rec.description || "",

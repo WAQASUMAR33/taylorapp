@@ -36,6 +36,7 @@ export function buildSaleReturnWhere(baseWhere = {}, search = "") {
                         { phone: { contains: q } },
                         { code: { contains: q } },
                         { fatherName: { contains: q } },
+                        { measurementNo: { contains: q } },
                         { address: { contains: q } }
                     ]
                 }
@@ -78,16 +79,9 @@ export function mapSaleReturnToTransaction(ret) {
 
     const simpleId = `RET-${String(ret.id).padStart(4, "0")}`;
 
-    let accountOver = "";
-    if (ret.customer?.phone && ret.customer.phone.trim().length >= 4) {
-        accountOver = `over ${ret.customer.phone.trim().slice(-4)}`;
-    } else if (ret.customer?.code) {
-        accountOver = `over ${ret.customer.code.replace(/^CUST-/i, "")}`;
-    } else if (ret.customer?.id) {
-        accountOver = `over ${ret.customer.id}`;
-    } else {
-        accountOver = "over --";
-    }
+    const fatherName = ret.customer?.fatherName || "";
+    const measurementNo = ret.customer?.measurementNo || "";
+    const accountOver = [fatherName ? `S/O ${fatherName}` : "", `Measurement No: ${measurementNo || "—"}`].filter(Boolean).join(" · ");
 
     const itemsSummary = (ret.items || [])
         .map(i => `${i.product?.name || 'Product'} (x${i.quantity})`)
@@ -118,6 +112,8 @@ export function mapSaleReturnToTransaction(ret) {
         sourceRef: `Return #${simpleId}`,
         accountName: ret.customer?.name || "Customer",
         accountOver,
+        fatherName,
+        measurementNo,
         address: ret.customer?.address || "",
         description: actualDescription,
         rawDescription: ret.notes || "",
