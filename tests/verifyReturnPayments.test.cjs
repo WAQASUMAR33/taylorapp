@@ -432,3 +432,145 @@ test("Verified historical transfer remains blocked for refunds", async () => {
         /accounting review/
     );
 });
+
+function currentTransferFixture() {
+    const b = {
+        ...booking(1900, 8900),
+        billingCustomerId: 20,
+        bookingNumber: "TEST-TRANSFER"
+    };
+
+    const before = new Date("2026-12-09T01:00:00Z");
+    const transferred = new Date("2026-12-09T02:00:00Z");
+
+    const receipts = [
+        receipt(1900, {
+            id: 1,
+            createdAt: before
+        })
+    ];
+
+    const entry = (id, customerId, type, amount, extra = {}) => ({
+        id,
+        bookingId: 100,
+        branchId: 1,
+        customerId,
+        type,
+        amount: D(amount),
+        ...extra
+    });
+
+    const entries = [
+        entry(10, 10, "DEBIT", 8900, {
+            description: "Booking Order: TEST-TRANSFER"
+        }),
+        entry(13, 10, "CREDIT", 7000, {
+            description: "Booking #TEST-TRANSFER balance transferred to B",
+            entryDate: transferred
+        }),
+        entry(14, 20, "DEBIT", 7000, {
+            description: "Booking #TEST-TRANSFER balance transferred from A",
+            entryDate: transferred
+        })
+    ];
+
+    const paymentEntries = [
+        entry(11, 10, "CREDIT", 1900),
+        entry(12, 99, "DEBIT", 1900, {
+            customer: { name: "Cash Account" }
+        })
+    ];
+
+    const tx = mockTx(receipts);
+
+    tx.ledgerentry = {
+        findMany: async ({ where }) =>
+            where.receivingId === null
+                ? entries
+                : where.receivingId === 1
+                    ? paymentEntries
+                    : []
+    };
+
+    return { b, tx, entries, receipts, paymentEntries };
+}
+
+test("Current billing transfer preserves original advance", async () => {
+    const { b, tx } = currentTransferFixture();
+
+    const result = await verify(tx, b, {
+        classificationOnly: true
+    });
+
+    assert.equal(Number(result.paid), 1900);
+});
+
+test("Current transfer counts subsequent payment only once", async () => {
+    const { b, tx, receipts } = currentTransferFixture();
+
+    receipts.push(receipt(7000, {
+        id: 2,
+        customerId: 20,
+        source: "Receiving",
+        createdAt: new Date("2026-12-09T03:00:00Z")
+    }));
+
+    b.advanceAmount = D(8900);
+
+    const result = await verify(tx, b, {
+        classificationOnly: true
+    });
+
+    assert.equal(Number(result.paid), 8900);
+});
+
+test("Current transfer missing debit rejected", async () => {
+    const { b, tx, entries } = currentTransferFixture();
+    entries.pop();
+
+    await assert.rejects(
+        verify(tx, b, { classificationOnly: true }),
+        /accounting review/
+    );
+});
+
+test("Current transfer incorrect outstanding amount rejected", async () => {
+    const { b, tx, entries } = currentTransferFixture();
+
+    entries[1].amount = D(6000);
+    entries[2].amount = D(6000);
+
+    await assert.rejects(
+        verify(tx, b, { classificationOnly: true }),
+        /accounting review/
+    );
+});
+
+test("Current transfer cross-branch entry rejected", async () => {
+    const { b, tx, entries } = currentTransferFixture();
+    entries[2].branchId = 2;
+
+    await assert.rejects(
+        verify(tx, b, { classificationOnly: true }),
+        /accounting review/
+    );
+});
+
+test("Current transfer missing cash evidence rejected", async () => {
+    const { b, tx, paymentEntries } = currentTransferFixture();
+    paymentEntries.pop();
+
+    await assert.rejects(
+        verify(tx, b, { classificationOnly: true }),
+        /accounting review/
+    );
+});
+
+test("Current transfer remains restricted for refunds", async () => {
+    const { b, tx } = currentTransferFixture();
+
+    await assert.rejects(
+        verify(tx, b),
+        /accounting review/
+    );
+});

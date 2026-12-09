@@ -59,7 +59,123 @@ export async function verifyReturnPayments(
             r.customerId === booking.customerId
         );
 
-        if (transfers.some(r => r.amount.gt(0)) ||
+        if (transfers.length === 0 && oldPayments.length) {
+            const fail = () => {
+                throw new Error(
+                    "Billing transfer requires accounting review."
+                );
+            };
+
+            if (allocations.length) fail();
+
+            const reference = booking.bookingNumber || booking.id;
+
+            const entries = await tx.ledgerentry.findMany({
+                where: {
+                    bookingId: booking.id,
+                    receivingId: null
+                }
+            });
+
+            const transferEntries = entries.filter(e =>
+                e.description?.startsWith(
+                    `Booking #${reference} balance transferred `
+                )
+            );
+
+            if (transferEntries.length !== 2) fail();
+
+            const debit = transferEntries.find(e =>
+                e.type === "DEBIT" &&
+                e.customerId === billingId &&
+                e.description.startsWith(
+                    `Booking #${reference} balance transferred from `
+                )
+            );
+
+            const credit = transferEntries.find(e =>
+                e.type === "CREDIT" &&
+                e.customerId === booking.customerId &&
+                e.description.startsWith(
+                    `Booking #${reference} balance transferred to `
+                )
+            );
+
+            if (!debit || !credit ||
+                debit.branchId !== branchId ||
+                credit.branchId !== branchId ||
+                !debit.amount.gt(0) ||
+                !debit.amount.eq(credit.amount) ||
+                new Date(debit.entryDate).getTime() !==
+                    new Date(credit.entryDate).getTime()) fail();
+
+            let originalPaid = decimalAmount(0, "original payments");
+
+            for (const r of oldPayments) {
+                if (r.branchId !== branchId ||
+                    r.voidedAt ||
+                    r.paymentMode !== "CASH" ||
+                    !["Advance", "Receiving"].includes(r.source) ||
+                    !r.amount.gt(0) ||
+                    !r.createdAt ||
+                    !(new Date(r.createdAt).getTime() <=
+                      new Date(credit.entryDate).getTime())) fail();
+
+                const paymentEntries =
+                    await tx.ledgerentry.findMany({
+                        where: { receivingId: r.id },
+                        include: { customer: true }
+                    });
+
+                if (paymentEntries.length !== 2 ||
+                    paymentEntries.some(e =>
+                        e.bookingId !== booking.id ||
+                        e.branchId !== branchId ||
+                        !e.amount.eq(r.amount)
+                    ) ||
+                    !paymentEntries.some(e =>
+                        e.type === "CREDIT" &&
+                        e.customerId === booking.customerId
+                    ) ||
+                    !paymentEntries.some(e =>
+                        e.type === "DEBIT" &&
+                        e.customerId !== booking.customerId &&
+                        e.customer?.name === "Cash Account"
+                    )) fail();
+
+                originalPaid = originalPaid.plus(r.amount);
+                verifiedOldPayments.add(r.id);
+            }
+
+            const sourceEntries = entries.filter(e =>
+                e.customerId === booking.customerId &&
+                e.branchId === branchId &&
+                e.id < credit.id
+            );
+
+            let sourceDebt = decimalAmount(0, "source debt");
+
+            for (const e of sourceEntries) {
+                if (!["DEBIT", "CREDIT"].includes(e.type) ||
+                    !e.amount.gt(0)) fail();
+
+                sourceDebt = e.type === "DEBIT"
+                    ? sourceDebt.plus(e.amount)
+                    : sourceDebt.minus(e.amount);
+            }
+
+            if (!sourceDebt.minus(originalPaid).eq(credit.amount)) {
+                fail();
+            }
+
+            if (direct.some(r =>
+                r.customerId === billingId &&
+                (!r.createdAt ||
+                 !(new Date(r.createdAt).getTime() >=
+                   new Date(debit.entryDate).getTime()))
+            )) fail();
+
+        } else if (transfers.some(r => r.amount.gt(0)) ||
             oldPayments.length) {
 
             const fail = () => {
