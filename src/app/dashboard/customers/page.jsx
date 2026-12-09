@@ -72,9 +72,46 @@ export default async function CustomersPage() {
 
     const maxMeasurementNo = maxMeasResult[0]?.maxNo != null ? Number(maxMeasResult[0].maxNo) : 0;
 
+    const branchBalances = await prisma.customerbranchbalance.findMany({
+        where: {
+            customerId: { in: customers.map(c => c.id) }
+        }
+    });
+
+    const legacyBalances = await prisma.customerbalancelegacy.findMany({
+            where: {
+                customerId: { in: customers.map(c => c.id) }
+            }
+        });
+
+        const legacyMap = new Map(
+            legacyBalances.map(row => [
+                row.customerId,
+                row.unassignedBalance.plus(row.ledgerDifference).toString()
+            ])
+        );
+
+        const balanceMap = new Map();
+
+    for (const row of branchBalances) {
+        if (!balanceMap.has(row.customerId)) {
+            balanceMap.set(row.customerId, {});
+        }
+
+        balanceMap.get(row.customerId)[row.branchId] = {
+            balance: row.balance.toString(),
+            openingBalance: row.openingBalanceKnown
+                ? row.openingBalance.toString()
+                : null,
+            openingBalanceKnown: row.openingBalanceKnown
+        };
+    }
+
     // Serialize decimals and dates
     const serializedCustomers = customers.map(customer => ({
         ...customer,
+        unidentifiedBalance: legacyMap.get(customer.id) || "0",
+        branchBalances: balanceMap.get(customer.id) || {},
         balance: customer.balance ? parseFloat(customer.balance.toString()) : 0,
         createdAt: customer.createdAt.toISOString(),
         updatedAt: customer.updatedAt.toISOString(),

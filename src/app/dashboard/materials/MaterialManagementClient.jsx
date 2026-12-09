@@ -1,5 +1,7 @@
 "use client";
 
+import { formatMoney } from "@/lib/formatMoney.mjs";
+
 import { useState } from "react";
 import { useSession } from "next-auth/react";
 import { checkPermission } from "@/lib/permissions";
@@ -555,12 +557,12 @@ export default function MaterialManagementClient({ initialMaterials, branches = 
                                         </TableCell>
                                         <TableCell>
                                             <Typography variant="body2" fontWeight={500}>
-                                                Rs. {parseFloat(material.price).toLocaleString()}
+                                                Rs. {formatMoney(parseFloat(material.price))}
                                             </Typography>
                                         </TableCell>
                                         <TableCell>
                                             <Typography variant="body2" fontWeight={700} color="success.main">
-                                                Rs. {(material.quantity * material.price).toLocaleString()}
+                                                Rs. {formatMoney((material.quantity * material.price))}
                                             </Typography>
                                         </TableCell>
                                         <TableCell>
@@ -997,10 +999,10 @@ export default function MaterialManagementClient({ initialMaterials, branches = 
                             {[
                                 { label: "Name", value: selectedMaterial.title },
                                 { label: "Current Stock", value: `${selectedMaterial.quantity} units` },
-                                { label: "Unit Price", value: `Rs. ${parseFloat(selectedMaterial.price).toLocaleString()}` },
+                                { label: "Unit Price", value: `Rs. ${formatMoney(parseFloat(selectedMaterial.price))}` },
                                 {
                                     label: "Total Value",
-                                    value: `Rs. ${(selectedMaterial.quantity * selectedMaterial.price).toLocaleString()}`,
+                                    value: `Rs. ${formatMoney((selectedMaterial.quantity * selectedMaterial.price))}`,
                                 },
                             ].map(({ label, value }) => (
                                 <Grid key={label} size={{ xs: 6 }}>

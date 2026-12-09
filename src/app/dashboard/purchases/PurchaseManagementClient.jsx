@@ -1,5 +1,7 @@
 "use client";
 
+import { formatMoney } from "@/lib/formatMoney.mjs";
+
 import { useState } from "react";
 import { useSession } from "next-auth/react";
 import { checkPermission } from "@/lib/permissions";
@@ -275,8 +277,8 @@ export default function PurchaseManagementClient({ initialPurchases, suppliers, 
                                                 </Box>
                                             </TableCell>
                                             <TableCell>
-                                                <Typography variant="body2" fontWeight={700} color="text.primary">
-                                                    Rs. {parseFloat(purchase.totalAmount).toLocaleString()}
+                                                <Typography variant="body1" fontSize={16} fontWeight={700} color="text.primary">
+                                                    Rs. {formatMoney(parseFloat(purchase.totalAmount))}
                                                 </Typography>
                                             </TableCell>
                                             <TableCell>
@@ -459,8 +461,8 @@ export default function PurchaseManagementClient({ initialPurchases, suppliers, 
                                                 />
                                             </TableCell>
                                             <TableCell sx={{ py: 1 }}>
-                                                <Typography variant="body2" fontWeight={700} color="primary.main">
-                                                    Rs. {calcItemTotal(item).toLocaleString()}
+                                                <Typography variant="body1" fontSize={16} fontWeight={700} color="primary.main">
+                                                    Rs. {formatMoney(calcItemTotal(item))}
                                                 </Typography>
                                             </TableCell>
                                             <TableCell sx={{ py: 1 }}>
@@ -484,7 +486,7 @@ export default function PurchaseManagementClient({ initialPurchases, suppliers, 
                                         <TableRow sx={{ bgcolor: "action.hover" }}>
                                             <TableCell colSpan={3} sx={{ fontWeight: 700 }}>Grand Total</TableCell>
                                             <TableCell colSpan={2} sx={{ fontWeight: 700, color: "primary.main", fontSize: "1rem" }}>
-                                                Rs. {calcGrandTotal().toLocaleString()}
+                                                Rs. {formatMoney(calcGrandTotal())}
                                             </TableCell>
                                         </TableRow>
                                     )}
@@ -594,11 +596,11 @@ export default function PurchaseManagementClient({ initialPurchases, suppliers, 
                                         <TableRow sx={{ bgcolor: "action.hover" }}>
                                             <TableCell colSpan={5}>
                                                 <Box sx={{ display: "flex", gap: 4, px: 1 }}>
-                                                    <Typography variant="body2">
-                                                        Total Paid: <b>Rs. {calcTotalPaid().toLocaleString()}</b>
+                                                    <Typography variant="body1" fontSize={16}>
+                                                        Total Paid: <b>Rs. {formatMoney(calcTotalPaid())}</b>
                                                     </Typography>
-                                                    <Typography variant="body2" color={calcBalance() > 0 ? "error.main" : "success.main"}>
-                                                        Balance: <b>Rs. {calcBalance().toLocaleString()}</b>
+                                                    <Typography variant="body1" fontSize={16} color={calcBalance() > 0 ? "error.main" : "success.main"}>
+                                                        Balance: <b>Rs. {formatMoney(calcBalance())}</b>
                                                     </Typography>
                                                 </Box>
                                             </TableCell>

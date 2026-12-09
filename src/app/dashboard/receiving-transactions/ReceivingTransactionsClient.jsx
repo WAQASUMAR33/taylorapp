@@ -1,6 +1,20 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import {
+    Dialog as VoidDialog,
+    DialogTitle as VoidDialogTitle,
+    DialogContent as VoidDialogContent,
+    DialogActions as VoidDialogActions,
+    RadioGroup as VoidRadioGroup,
+    Radio as VoidRadio,
+    FormControlLabel as VoidFormControlLabel,
+    TextField as VoidTextField
+} from "@mui/material";
+
+import { formatMoney } from "@/lib/formatMoney.mjs";
+
+import { useState, useEffect, useCallback } from "react";
+import { pakistanDateString } from "@/lib/pakistanDates";
 import {
     Box,
     Typography,
@@ -30,6 +44,7 @@ import { checkPermission } from "@/lib/permissions";
 function generateTransactionRosterReportHtml({
     transactions,
     summary,
+    interbranchSummary,
     branch,
     dateFrom,
     dateTo,
@@ -48,8 +63,8 @@ function generateTransactionRosterReportHtml({
         : (dateFrom ? `From: ${dateFrom}` : (dateTo ? `Up to: ${dateTo}` : "All Recorded Transactions"));
 
     const now = new Date();
-    const printTimeStr = now.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) +
-        " at " + now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: true });
+    const printTimeStr = now.toLocaleDateString("en-GB", { timeZone: "Asia/Karachi", day: "2-digit", month: "short", year: "numeric" }) +
+        " at " + now.toLocaleTimeString("en-US", { timeZone: "Asia/Karachi", hour: "2-digit", minute: "2-digit", hour12: true });
 
     const totalNetAmt = summary?.total?.amount ?? 0;
     const prodAmt = summary?.product?.amount ?? 0;
@@ -57,23 +72,95 @@ function generateTransactionRosterReportHtml({
     const ledgerAmt = summary?.ledger?.amount ?? 0;
     const cashAmt = summary?.cash?.amount ?? 0;
     const bankAmt = summary?.bank?.amount ?? 0;
+    const unclassifiedReceivingAmt =
+        summary?.unclassifiedReceiving?.amount ?? 0;
+
+    const unclassifiedAmt = summary?.unclassified?.amount ?? 0;
+    const unclassifiedCount = summary?.unclassified?.count ?? 0;
+
     const returnsAmt = summary?.returns?.amount ?? 0;
+
+    const escapeHtml = value => String(value ?? "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#39;");
+
+    const branchLabel = id => Number(id) === 1
+        ? "Dinga (GR)"
+        : Number(id) === 2 ? "Kharian (GC)" : "Unidentified";
+
+    const money = value => "Rs. " + formatMoney(Number(value || 0));
+
+    const branchSummaryHtml = interbranchSummary ? `
+        <div class="urdu-branch-summary" lang="ur" dir="rtl" style="margin:18px 0;page-break-inside:avoid;text-align:right;font-family:'Noto Nastaliq Urdu','Jameel Noori Nastaleeq','Noto Naskh Arabic',Tahoma,Arial,sans-serif;line-height:2.2;font-size:15px;">
+            <h3 style="margin-bottom:8px;">
+                برانچوں کا حساب
+            </h3>
+            <table>
+                <thead>
+                    <tr>
+                        <th>وصول کرنے والی برانچ</th>
+                        <th>کل وصول شدہ رقم</th>
+                        <th>اپنی برانچ کے لیے تصدیق شدہ رقم</th>
+                        <th>رقم جس کی برانچ ابھی معلوم نہیں</th>
+                        <th>دوسری برانچ کے لیے وصول شدہ رقم</th>
+                        <th>دوسری برانچ کی وصولیاں</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${interbranchSummary.rows.map(r => `
+                        <tr>
+                            <td style="padding:8px;">${r.branchId === 1 ? "ڈنگہ (GR)" : "کھاریاں (GC)"}</td>
+                            <td style="padding:8px;"><bdi dir="ltr">${money(r.collected)}</bdi></td>
+                            <td style="padding:8px;"><bdi dir="ltr">${money(r.own)}</bdi></td>
+                            <td style="padding:8px;"><bdi dir="ltr">${money(r.unallocated)}</bdi></td>
+                            <td style="padding:8px;font-weight:800;">
+                                <bdi dir="ltr">${money(r.other)}</bdi>
+                            </td>
+                            <td style="padding:8px;">${Number(r.crossCount)}</td>
+                        </tr>
+                    `).join("")}
+                </tbody>
+            </table>
+
+            <div style="border:1px solid #cbd5e1;padding:10px;">
+                <strong>برانچوں کے درمیان باقی حساب:</strong>
+                <bdi dir="ltr">${money(interbranchSummary.balances.netOutstanding)}</bdi>
+                <div>
+                    ${interbranchSummary.balances.payableFromBranchId
+                        ? (interbranchSummary.balances.payableFromBranchId === 1
+                            ? "ڈنگہ برانچ نے کھاریاں برانچ کو یہ رقم دینی ہے۔"
+                            : "کھاریاں برانچ نے ڈنگہ برانچ کو یہ رقم دینی ہے۔")
+                        : "دونوں برانچوں کا حساب برابر ہے۔ کسی برانچ نے کوئی رقم نہیں دینی۔"}
+                </div>
+                <small>یہ تمام پچھلا اور موجودہ حساب ملا کر باقی رقم ہے۔ جو رقم پہلے ادا ہو چکی ہے، وہ اس میں شامل نہیں ہے۔ تاریخ بدلنے سے یہ باقی رقم نہیں بدلے گی۔</small>
+            </div>
+        </div>
+    ` : "<p>برانچوں کے لین دین کی تفصیل دستیاب نہیں ہے۔</p>";
 
     const rowsHtml = transactions.map((t, idx) => {
         const isRet = Boolean(t.isReturn || t.amount < 0);
         const numAmt = parseFloat(t.amount || 0);
 
-        const formattedAmt = isRet
-            ? `<span style="color:#b91c1c;font-weight:700;">-Rs. ${Math.abs(numAmt).toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>`
-            : `<span style="font-weight:700;">Rs. ${numAmt.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>`;
+        const formattedAmt = t.isVoided
+            ? `<span style="color:#b91c1c;text-decoration:line-through;">Rs. ${formatMoney(numAmt)}</span><br><strong style="color:#b91c1c;">VOIDED</strong>`
+            : isRet
+            ? `<span style="color:#b91c1c;font-weight:700;">-Rs. ${formatMoney(Math.abs(numAmt))}</span>`
+            : `<span style="font-weight:700;">Rs. ${formatMoney(numAmt)}</span>`;
 
-        const typeBadge = isRet
+        const typeBadge = t.isVoided
+            ? `<span style="color:#b91c1c;font-weight:800;">VOIDED</span>`
+            : isRet
             ? `<span style="background:#fee2e2;color:#991b1b;padding:2px 6px;border-radius:4px;font-weight:700;font-size:10px;">Return (Refund)</span>`
             : `<span style="background:#f1f5f9;color:#334155;padding:2px 6px;border-radius:4px;font-weight:600;font-size:10px;">${t.receivingType || t.source || 'Receiving'}</span>`;
 
         const modeBadge = t.paymentMethod?.toLowerCase().includes("bank")
             ? `<span style="color:#6d28d9;font-weight:600;">Bank</span>`
-            : `<span style="color:#047857;font-weight:600;">Cash</span>`;
+            : t.paymentMethod === "Cash"
+                ? `<span style="color:#047857;font-weight:600;">Cash</span>`
+                : escapeHtml(t.paymentMethod || "Unidentified");
 
         return `
             <tr style="border-bottom:1px solid #e2e8f0;${isRet ? 'background:#fff8f8;' : (idx % 2 === 1 ? 'background:#f8fafc;' : '')}">
@@ -81,16 +168,39 @@ function generateTransactionRosterReportHtml({
                 <td style="padding:6px 8px;font-family:monospace;font-weight:700;font-size:11px;color:${isRet ? '#b91c1c' : '#1d4ed8'};">#${t.receiptNo}</td>
                 <td style="padding:6px 8px;font-size:10.5px;white-space:nowrap;">
                     <div>${t.formattedDate}</div>
-                    <div style="font-size:9.5px;color:#64748b;">${t.formattedTime || ''}</div>
+                    <div style="font-size:9.5px;color:#64748b;">Entered: ${escapeHtml(t.formattedTime || '')}</div>
                 </td>
                 <td style="padding:6px 8px;font-size:11px;">
-                    <div style="font-weight:700;color:#0f172a;">${t.accountName || 'Customer'}</div>
-                    <div style="font-size:9.5px;color:#64748b;">${t.accountOver || ''} ${t.address ? '• ' + t.address : ''}</div>
+                    <div style="font-weight:700;color:#0f172a;">${escapeHtml(t.accountName || 'Customer')}</div>
+                    <div style="font-size:9.5px;color:#64748b;">${escapeHtml(t.accountOver || '')} ${t.address ? '• ' + escapeHtml(t.address) : ''}</div>
                 </td>
                 <td style="padding:6px 8px;font-size:10.5px;">${typeBadge}</td>
-                <td style="padding:6px 8px;font-size:10.5px;font-family:monospace;color:#475569;">${t.sourceRef || '—'}</td>
+                <td style="padding:6px 8px;font-size:10.5px;font-family:monospace;color:#475569;">${escapeHtml(t.sourceRef || '—')}
+                    <div style="font-size:9px;">
+                        Received at: ${branchLabel(t.receivingBranchId || t.branch?.id)}
+                    </div>
+                    ${!t.isReturn &&
+                        t.source?.toUpperCase() !== "TRANSFER" &&
+                        !t.branchAllocations?.length
+                        ? '<div style="font-size:9px;">Allocation not recorded</div>'
+                        : ""}
+                    ${(t.branchAllocations || []).map(a => `
+                        <div style="font-size:9px;">
+                            ${branchLabel(a.owningBranchId)}: ${money(a.amount)}
+                        </div>
+                    `).join("")}
+                </td>
                 <td style="padding:6px 8px;font-size:10.5px;text-align:center;">${modeBadge}</td>
-                <td style="padding:6px 8px;font-size:10px;color:#475569;max-width:240px;line-height:1.3;">${t.description || '—'}</td>
+                <td style="padding:6px 8px;font-size:10px;color:#475569;max-width:240px;line-height:1.3;">${escapeHtml(t.description || '—')}
+                    ${t.isVoided
+                        ? `<div style="color:#b91c1c;font-weight:700;">
+                            ${t.voidType === "RESTORE_BALANCE"
+                                ? "Customer Balance Restored"
+                                : "Customer Balance Unchanged"}
+                            <br>Reason: ${escapeHtml(t.voidReason || "")}
+                           </div>`
+                        : ""}
+                </td>
                 <td style="padding:6px 8px;text-align:right;font-size:11.5px;white-space:nowrap;">${formattedAmt}</td>
             </tr>
         `;
@@ -150,6 +260,25 @@ function generateTransactionRosterReportHtml({
         table { font-size: 9.5px !important; }
         @page { size: A4 landscape; margin: 8mm; }
     }
+
+    .urdu-branch-summary th {
+        font-size: 13px;
+        line-height: 2;
+        letter-spacing: 0;
+    }
+    .urdu-branch-summary td {
+        font-size: 14px;
+        line-height: 2;
+    }
+    .urdu-branch-summary small {
+        font-size: 13px;
+        line-height: 2;
+    }
+    .urdu-branch-summary bdi {
+        font-family: Arial, sans-serif;
+        white-space: nowrap;
+    }
+
 </style>
 </head>
 <body>
@@ -184,38 +313,53 @@ function generateTransactionRosterReportHtml({
         </div>
         <div class="meta" style="text-align:right;">
             <div>${periodText}</div>
-            <div style="font-size:9.5px;color:#64748b;margin-top:2px;">Generated on: ${printTimeStr} ${generatedBy ? `• By: ${generatedBy}` : ''}</div>
+            <div style="font-size:9.5px;color:#64748b;margin-top:2px;">Generated on: ${printTimeStr} ${generatedBy ? `• By: ${escapeHtml(generatedBy)}` : ''}</div>
         </div>
     </div>
 
+    <div style="font-size:10px;margin-bottom:6px;">
+        Overall collection summary for the selected date, branch and search filters,
+        across all transaction categories.
+    </div>
     <div class="summary-grid">
         <div class="summary-card highlight">
             <div class="lbl">Total Net Receiving</div>
-            <div class="val">Rs. ${totalNetAmt.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+            <div class="val">Rs. ${formatMoney(totalNetAmt)}</div>
         </div>
         <div class="summary-card">
             <div class="lbl">Product Receiving</div>
-            <div class="val">Rs. ${prodAmt.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+            <div class="val">Rs. ${formatMoney(prodAmt)}</div>
         </div>
         <div class="summary-card">
             <div class="lbl">Stitching Receiving</div>
-            <div class="val">Rs. ${stitchAmt.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+            <div class="val">Rs. ${formatMoney(stitchAmt)}</div>
         </div>
         <div class="summary-card">
-            <div class="lbl">Ledger Receiving</div>
-            <div class="val">Rs. ${ledgerAmt.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+            <div class="lbl">Unclassified Receiving</div>
+            <div class="val">Rs. ${formatMoney(ledgerAmt + unclassifiedReceivingAmt)}</div>
         </div>
         <div class="summary-card">
             <div class="lbl">Cash Received</div>
-            <div class="val">Rs. ${cashAmt.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+            <div class="val">Rs. ${formatMoney(cashAmt)}</div>
         </div>
         <div class="summary-card">
             <div class="lbl">Bank Received</div>
-            <div class="val">Rs. ${bankAmt.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+            <div class="val">Rs. ${formatMoney(bankAmt)}</div>
         </div>
+
+        ${unclassifiedCount > 0 ? `
+        <div class="summary-card" style="border:1px solid #d97706;background:#fff7ed;">
+            <div class="lbl">Unclassified Payments</div>
+            <div class="val">Rs. ${formatMoney(unclassifiedAmt)}</div>
+            <div style="font-size:10px;color:#92400e;">
+                ${unclassifiedCount} transaction(s) require cash/bank review.
+                Included in total receiving.
+            </div>
+        </div>
+        ` : ""}
         <div class="summary-card return-card">
             <div class="lbl">Sale Returns (Deducted)</div>
-            <div class="val">-Rs. ${returnsAmt.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+            <div class="val">-Rs. ${formatMoney(returnsAmt)}</div>
         </div>
         <div class="summary-card">
             <div class="lbl">Total Transactions</div>
@@ -228,7 +372,7 @@ function generateTransactionRosterReportHtml({
             <tr>
                 <th style="width:30px;">#</th>
                 <th style="width:110px;text-align:left;">Receipt / Ref #</th>
-                <th style="width:95px;text-align:left;">Date & Time</th>
+                <th style="width:95px;text-align:left;">Accounting Date / Entry Time</th>
                 <th style="width:150px;text-align:left;">Customer Account</th>
                 <th style="width:110px;text-align:left;">Transaction Type</th>
                 <th style="width:105px;text-align:left;">Source Ref</th>
@@ -242,11 +386,13 @@ function generateTransactionRosterReportHtml({
         </tbody>
         <tfoot>
             <tr>
-                <td colspan="7" style="text-align:right;letter-spacing:0.5px;">TOTAL TRANSACTIONS: ${transactions.length} | NET RECEIVING SUM:</td>
-                <td colspan="2" style="text-align:right;font-size:12px;letter-spacing:0.5px;">Rs. ${totalNetAmt.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                <td colspan="7" style="text-align:right;letter-spacing:0.5px;">MATCHING TRANSACTIONS: ${transactions.length} | OVERALL NET RECEIVING:</td>
+                <td colspan="2" style="text-align:right;font-size:12px;letter-spacing:0.5px;">Rs. ${formatMoney(totalNetAmt)}</td>
             </tr>
         </tfoot>
     </table>
+
+    ${branchSummaryHtml}
 
     <div class="signatures">
         <div class="sig-line">Prepared By (Staff / Data Entry)</div>
@@ -273,8 +419,8 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
     // Helper formatters ensuring no undefined/null/NaN errors
     const formatCurrency = (val) => {
         const num = parseFloat(val);
-        if (isNaN(num)) return "Rs. 0.00";
-        return `Rs. ${num.toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        if (isNaN(num)) return "Rs. 0";
+        return `Rs. ${formatMoney(num)}`;
     };
 
     const formatCount = (val) => {
@@ -283,13 +429,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
         return num.toLocaleString();
     };
 
-    const getTodayString = () => {
-        const now = new Date();
-        const year = now.getFullYear();
-        const month = String(now.getMonth() + 1).padStart(2, "0");
-        const day = String(now.getDate()).padStart(2, "0");
-        return `${year}-${month}-${day}`;
-    };
+    const getTodayString = () => pakistanDateString();
 
     const initialToday = initialData?.dateFrom || getTodayString();
 
@@ -323,9 +463,238 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
         ledger: { amount: initialData?.summary?.ledger?.amount ?? 0, count: initialData?.summary?.ledger?.count ?? 0 },
         cash: { amount: initialData?.summary?.cash?.amount ?? 0, count: 0 },
         bank: { amount: initialData?.summary?.bank?.amount ?? 0, count: 0 },
+        unclassifiedReceiving: {
+            amount: initialData?.summary?.unclassifiedReceiving?.amount ?? 0,
+            count: initialData?.summary?.unclassifiedReceiving?.count ?? 0
+        },
+        unclassified: {
+            amount: initialData?.summary?.unclassified?.amount ?? 0,
+            count: initialData?.summary?.unclassified?.count ?? 0
+        },
         returns: { amount: initialData?.summary?.returns?.amount ?? 0, count: initialData?.summary?.returns?.count ?? 0 }
     }));
+    const [interbranchSummary, setInterbranchSummary] = useState(
+        initialData?.interbranchSummary || null
+    );
+
     const [loading, setLoading] = useState(false);
+
+    const [voidTarget, setVoidTarget] = useState(null);
+    const [classificationTarget, setClassificationTarget] = useState(null);
+    const [classificationHistory, setClassificationHistory] = useState(null);
+
+    const openClassificationHistory = async (tx) => {
+        setClassificationHistory({
+            receiptNo: tx.receiptNo,
+            loading: true
+        });
+
+        try {
+            const response = await fetch(
+                `/api/receiving-transactions/${tx.receivingId}/classify`,
+                { cache: "no-store" }
+            );
+
+            const data = await response.json();
+
+            if (!response.ok) {
+                throw new Error(data.error || "Unable to load history");
+            }
+
+            setClassificationHistory(current =>
+                current ? {
+                    receiptNo: tx.receiptNo,
+                    entries: data.history || []
+                } : null
+            );
+        } catch (error) {
+            setClassificationHistory(current =>
+                current ? {
+                    receiptNo: tx.receiptNo,
+                    error: error.message
+                } : null
+            );
+        }
+    };
+
+    const [classificationProduct, setClassificationProduct] = useState("0");
+    const [classificationStitching, setClassificationStitching] = useState("0");
+    const [classificationReason, setClassificationReason] = useState("");
+    const [classificationError, setClassificationError] = useState("");
+    const [classificationSaving, setClassificationSaving] = useState(false);
+
+    const openClassificationDialog = (tx) => {
+        setClassificationProduct("0");
+        setClassificationStitching("0");
+        setClassificationReason("");
+        setClassificationError("");
+        setClassificationTarget(tx);
+    };
+
+    const submitClassification = async () => {
+        if (!classificationTarget || classificationSaving) return;
+
+        setClassificationSaving(true);
+        setClassificationError("");
+
+        try {
+            const response = await fetch(
+                `/api/receiving-transactions/${classificationTarget.receivingId}/classify`,
+                {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        addProduct: classificationProduct,
+                        addStitching: classificationStitching,
+                        reason: classificationReason,
+                        expectedUnclassified:
+                            classificationTarget.unclassifiedReceivingAmount
+                    })
+                }
+            );
+
+            const data = await response.json();
+
+            if (!response.ok) {
+                throw new Error(data.error || "Correction failed");
+            }
+
+            setClassificationTarget(null);
+            await fetchTransactions();
+
+        } catch (error) {
+            setClassificationError(error.message);
+        } finally {
+            setClassificationSaving(false);
+        }
+    };
+
+    const [voidType, setVoidType] = useState("");
+    const [voidReason, setVoidReason] = useState("");
+
+    const [voidPreview, setVoidPreview] = useState(null);
+    const [voidPreviewLoading, setVoidPreviewLoading] = useState(false);
+    const [voidPreviewError, setVoidPreviewError] = useState("");
+    const [voidSubmitting, setVoidSubmitting] = useState(false);
+    const [voidSubmitError, setVoidSubmitError] = useState("");
+
+    const canConfirmVoid = Boolean(
+        voidTarget?.receivingId &&
+        voidType &&
+        voidReason.trim() &&
+        voidReason.length <= 2000 &&
+        voidPreview?.fingerprint &&
+        voidPreview.receivingId === voidTarget.receivingId &&
+        voidPreview.voidType === voidType &&
+        !voidPreviewLoading &&
+        !voidPreviewError &&
+        !voidSubmitting
+    );
+
+    async function submitVoid() {
+        if (!canConfirmVoid) return;
+
+        setVoidSubmitting(true);
+        setVoidSubmitError("");
+
+        try {
+            const response = await fetch(
+                `/api/receiving-transactions/${voidTarget.receivingId}/void`,
+                {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({
+                        voidType,
+                        reason: voidReason.trim(),
+                        fingerprint: voidPreview.fingerprint
+                    })
+                }
+            );
+
+            const data = await response.json();
+
+            if (!response.ok) {
+                if (data.code === "STALE_VOID_PREVIEW") {
+                    setVoidPreview(null);
+                }
+
+                throw new Error(
+                    data.error || "Unable to void transaction."
+                );
+            }
+
+            setVoidTarget(null);
+            window.location.reload();
+
+        } catch (error) {
+            setVoidSubmitError(error.message);
+        } finally {
+            setVoidSubmitting(false);
+        }
+    }
+
+
+    useEffect(() => {
+        setVoidPreview(null);
+        setVoidPreviewError("");
+        setVoidSubmitError("");
+        setVoidPreviewLoading(false);
+
+        if (!voidTarget?.receivingId || !voidType) return;
+
+        const controller = new AbortController();
+
+        async function loadVoidPreview() {
+            setVoidPreviewLoading(true);
+
+            try {
+                const response = await fetch(
+                    `/api/receiving-transactions/${voidTarget.receivingId}/void/preview`,
+                    {
+                        method: "POST",
+                        headers: {
+                            "Content-Type": "application/json"
+                        },
+                        body: JSON.stringify({ voidType }),
+                        signal: controller.signal,
+                        cache: "no-store"
+                    }
+                );
+
+                const data = await response.json();
+
+                if (!response.ok) {
+                    throw new Error(data.error || "Preview failed.");
+                }
+
+                if (!controller.signal.aborted) {
+                    setVoidPreview(data);
+                }
+            } catch (error) {
+                if (!controller.signal.aborted) {
+                    setVoidPreviewError(error.message);
+                }
+            } finally {
+                if (!controller.signal.aborted) {
+                    setVoidPreviewLoading(false);
+                }
+            }
+        }
+
+        loadVoidPreview();
+
+        return () => controller.abort();
+    }, [voidTarget, voidType]);
+
+
+    const openVoidDialog = (transaction) => {
+        setVoidType("");
+        setVoidReason("");
+        setVoidTarget(transaction);
+    };
+
 
     // Search debounce
     useEffect(() => {
@@ -337,7 +706,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
     }, [searchQuery]);
 
     // Fetch transactions
-    const fetchTransactions = async () => {
+    const fetchTransactions = useCallback(async () => {
         setLoading(true);
         try {
             const params = new URLSearchParams({
@@ -362,9 +731,11 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
             }
 
             const res = await fetch(`/api/receiving-transactions?${params.toString()}`);
+            if (!res.ok) setInterbranchSummary(null);
             if (res.ok) {
                 const data = await res.json();
                 setTransactions(data.transactions || []);
+                setInterbranchSummary(data.interbranchSummary || null);
                 setTotalCount(data.totalCount || 0);
                 setTotalPages(data.totalPages || 1);
                 if (data.summary) {
@@ -375,51 +746,59 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                         ledger: { amount: data.summary.ledger?.amount ?? 0, count: data.summary.ledger?.count ?? 0 },
                         cash: { amount: data.summary.cash?.amount ?? 0, count: 0 },
                         bank: { amount: data.summary.bank?.amount ?? 0, count: 0 },
+                        unclassifiedReceiving: {
+                            amount: data.summary.unclassifiedReceiving?.amount ?? 0,
+                            count: data.summary.unclassifiedReceiving?.count ?? 0
+                        },
+                        unclassified: {
+                            amount: data.summary.unclassified?.amount ?? 0,
+                            count: data.summary.unclassified?.count ?? 0
+                        },
                         returns: { amount: data.summary.returns?.amount ?? 0, count: data.summary.returns?.count ?? 0 }
                     });
                 }
             }
         } catch (error) {
             console.error("Failed to load receiving transactions:", error);
+            setInterbranchSummary(null);
         } finally {
             setLoading(false);
         }
-    };
+    }, [page, limit, source, debouncedSearch, dateFrom, dateTo,
+        sortBy, sortOrder, selectedBranchId]);
 
     // Refetch when dependencies change
     useEffect(() => {
         fetchTransactions();
-    }, [page, source, debouncedSearch, dateFrom, dateTo, sortBy, sortOrder, selectedBranchId]);
-
-    const formatYMD = (date) => {
-        const y = date.getFullYear();
-        const m = String(date.getMonth() + 1).padStart(2, "0");
-        const d = String(date.getDate()).padStart(2, "0");
-        return `${y}-${m}-${d}`;
-    };
+    }, [fetchTransactions]);
 
     const applyDatePreset = (preset) => {
         setDatePreset(preset);
         const now = new Date();
+        const today = pakistanDateString(now);
+
         if (preset === "ALL") {
             setDateFrom("");
             setDateTo("");
         } else if (preset === "TODAY") {
-            const todayStr = formatYMD(now);
-            setDateFrom(todayStr);
-            setDateTo(todayStr);
+            setDateFrom(today);
+            setDateTo(today);
         } else if (preset === "YESTERDAY") {
-            const y = new Date(now);
-            y.setDate(y.getDate() - 1);
-            const yStr = formatYMD(y);
-            setDateFrom(yStr);
-            setDateTo(yStr);
+            const yesterday = pakistanDateString(
+                new Date(now.getTime() - 86400000)
+            );
+            setDateFrom(yesterday);
+            setDateTo(yesterday);
         } else if (preset === "THIS_MONTH") {
-            const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
-            const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-            setDateFrom(formatYMD(firstDay));
-            setDateTo(formatYMD(lastDay));
+            const [year, month] = today.split("-").map(Number);
+            const lastDay = new Date(
+                Date.UTC(year, month, 0)
+            ).getUTCDate();
+
+            setDateFrom(today.slice(0, 7) + "-01");
+            setDateTo(today.slice(0, 7) + "-" + lastDay);
         }
+
         setPage(1);
     };
 
@@ -478,22 +857,34 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
             }
 
             const res = await fetch(`/api/receiving-transactions?${params.toString()}`);
-            let reportTransactions = transactions;
-            let reportSummary = summary;
-            if (res.ok) {
-                const data = await res.json();
-                reportTransactions = data.transactions || transactions;
-                reportSummary = data.summary || summary;
+            if (!res.ok) {
+                throw new Error("Unable to retrieve complete report.");
             }
 
-            const activeBranch = (selectedBranchId && selectedBranchId !== "ALL")
-                ? branches.find(b => String(b.id) === String(selectedBranchId))
-                : (session?.user?.branchId ? branches.find(b => String(b.id) === String(session.user.branchId)) : null)
-                  || branches[0];
+            const data = await res.json();
+            const reportTransactions = data.transactions || [];
+            const reportSummary = data.summary;
+
+            if (reportTransactions.length !== data.totalCount) {
+                alert("Too many transactions. Please select a shorter date range.");
+                return;
+            }
+
+            const reportIsAdmin =
+                String(session?.user?.role || "").trim().toUpperCase() === "ADMIN"
+                || Boolean(session?.user?.isAdmin);
+
+            const activeBranch = reportIsAdmin
+                ? (selectedBranchId !== "ALL"
+                    ? branches.find(b => String(b.id) === String(selectedBranchId))
+                    : { name: "Grace & GC — All Branches" })
+                : branches.find(b =>
+                    String(b.id) === String(session?.user?.branchId));
 
             const html = generateTransactionRosterReportHtml({
                 transactions: reportTransactions,
                 summary: reportSummary,
+                interbranchSummary: data.interbranchSummary,
                 branch: activeBranch,
                 dateFrom,
                 dateTo,
@@ -841,7 +1232,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                             No transactions found for the selected date
                         </Typography>
                         <Typography variant="caption" sx={{ color: "text.disabled", mt: 0.5, display: "block" }}>
-                            Try selecting another date range or click "All Time" to view all records.
+                            Try selecting another date range or click &quot;All Time&quot; to view all records.
                         </Typography>
                     </Box>
                 ) : (
@@ -855,9 +1246,10 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                         key={tx.id || idx}
                                         sx={{
                                             display: "grid",
-                                            gridTemplateColumns: "170px 115px 165px 145px 135px 1fr 95px 145px",
+                                            gridTemplateColumns: "155px 105px 165px minmax(175px, 1fr) minmax(130px, 0.8fr) minmax(210px, 1.8fr) 105px 125px",
+                                            columnGap: 1.5,
                                             alignItems: "center",
-                                            py: 2,
+                                            py: 1.5,
                                             px: 2.5,
                                             borderBottom: idx === transactions.length - 1 ? "none" : "1px solid",
                                             borderColor: isDark ? "rgba(255,255,255,0.06)" : "#f1f5f9",
@@ -894,6 +1286,16 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                                     #{tx.receiptNo}
                                                 </Box>
                                             </Tooltip>
+                                            {tx.isVoided && (
+                                                <Box sx={{ mt: 0.5 }}>
+                                                    <Chip
+                                                        label="VOIDED"
+                                                        color="error"
+                                                        size="small"
+                                                        sx={{ fontWeight: 800 }}
+                                                    />
+                                                </Box>
+                                            )}
                                             {tx.branch && (
                                                 <Box sx={{ mt: 0.5 }}>
                                                     <Chip
@@ -916,7 +1318,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                             <Typography
                                                 sx={{
                                                     fontWeight: 700,
-                                                    fontSize: "0.84rem",
+                                                    fontSize: "0.88rem",
                                                     color: "text.primary",
                                                     lineHeight: 1.2
                                                 }}
@@ -925,7 +1327,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                             </Typography>
                                             <Typography
                                                 sx={{
-                                                    fontSize: "0.73rem",
+                                                    fontSize: "0.8rem",
                                                     color: "text.secondary",
                                                     mt: 0.25,
                                                     lineHeight: 1.2
@@ -940,7 +1342,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                             <Typography
                                                 sx={{
                                                     fontWeight: 700,
-                                                    fontSize: "0.85rem",
+                                                    fontSize: "0.9rem",
                                                     color: tx.isReturn ? "#dc2626" : "text.primary",
                                                     lineHeight: 1.2
                                                 }}
@@ -949,7 +1351,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                             </Typography>
                                             <Typography
                                                 sx={{
-                                                    fontSize: "0.74rem",
+                                                    fontSize: "0.8rem",
                                                     color: "text.secondary",
                                                     mt: 0.25,
                                                     lineHeight: 1.2
@@ -957,29 +1359,85 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                             >
                                                 {tx.sourceRef || "Customer Ledger"}
                                             </Typography>
+
+                                            {!tx.isReturn && (
+                                                <Typography sx={{
+                                                    fontSize: "0.78rem",
+                                                    color: "text.secondary",
+                                                    mt: 0.5
+                                                }}>
+                                                    Received at: {tx.receivingBranchId === 1
+                                                        ? "Dinga"
+                                                        : tx.receivingBranchId === 2
+                                                            ? "Kharian"
+                                                            : "Unidentified"}
+                                                </Typography>
+                                            )}
+
+                                            {!tx.isReturn &&
+                                                tx.source?.toUpperCase() !== "TRANSFER" &&
+                                                !tx.branchAllocations?.length && (
+                                                <Typography sx={{
+                                                    fontSize: "0.76rem",
+                                                    color: "text.secondary"
+                                                }}>
+                                                    Allocation not recorded
+                                                </Typography>
+                                            )}
+
+                                            {!!tx.branchAllocations?.length && (
+                                                <Box sx={{ mt: 0.5 }}>
+                                                    {tx.branchAllocations.map(a => (
+                                                        <Typography
+                                                            key={a.owningBranchId}
+                                                            sx={{
+                                                                fontSize: "0.78rem",
+                                                                color: "text.secondary",
+                                                                lineHeight: 1.4
+                                                            }}
+                                                        >
+                                                            {a.owningBranchId === 1
+                                                                ? "Dinga"
+                                                                : "Kharian"}: Rs. {formatMoney(Number(a.amount))}
+                                                        </Typography>
+                                                    ))}
+                                                </Box>
+                                            )}
                                         </Box>
 
-                                        {/* Col 4: Customer Name & Phone / Code */}
-                                        <Box>
-                                            <Typography
-                                                sx={{
-                                                    fontWeight: 700,
-                                                    fontSize: "0.88rem",
-                                                    color: "text.primary",
-                                                    lineHeight: 1.2
-                                                }}
-                                            >
+                                        {/* Col 4: Customer Identification */}
+                                        <Box sx={{ minWidth: 0 }}>
+                                            <Typography sx={{
+                                                fontWeight: 700,
+                                                fontSize: "0.95rem",
+                                                color: "text.primary",
+                                                lineHeight: 1.35,
+                                                overflowWrap: "anywhere"
+                                            }}>
                                                 {tx.accountName}
                                             </Typography>
-                                            <Typography
-                                                sx={{
-                                                    fontSize: "0.73rem",
+                                            {tx.fatherName && (
+                                                <Typography sx={{
+                                                    fontSize: "0.8rem",
                                                     color: "text.secondary",
-                                                    mt: 0.25,
-                                                    lineHeight: 1.2
-                                                }}
-                                            >
-                                                {tx.accountOver}
+                                                    lineHeight: 1.4,
+                                                    overflowWrap: "anywhere"
+                                                }}>
+                                                    S/O {tx.fatherName}
+                                                </Typography>
+                                            )}
+                                            <Typography component="span" sx={{
+                                                display: "inline-block",
+                                                bgcolor: "#e0e7ff",
+                                                color: "#4338ca",
+                                                px: 0.8,
+                                                py: 0.15,
+                                                mt: 0.4,
+                                                borderRadius: 1,
+                                                fontSize: "0.78rem",
+                                                fontWeight: 700
+                                            }}>
+                                                M# {tx.measurementNo || "—"}
                                             </Typography>
                                         </Box>
 
@@ -996,11 +1454,11 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                             />
                                             <Typography
                                                 sx={{
-                                                    fontSize: "0.82rem",
+                                                    fontSize: "0.85rem",
                                                     color: "text.secondary",
-                                                    whiteSpace: "nowrap",
+                                                    whiteSpace: "normal", overflowWrap: "anywhere", lineHeight: 1.4,
                                                     overflow: "hidden",
-                                                    textOverflow: "ellipsis"
+                                                    minWidth: 0
                                                 }}
                                                 title={tx.address || ""}
                                             >
@@ -1012,7 +1470,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                         <Box sx={{ pr: 1.5 }}>
                                             <Typography
                                                 sx={{
-                                                    fontSize: "0.84rem",
+                                                    fontSize: "0.88rem",
                                                     color: "text.secondary",
                                                     lineHeight: 1.35,
                                                     wordBreak: "break-word"
@@ -1020,6 +1478,27 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                             >
                                                 {tx.description}
                                             </Typography>
+                                            {tx.isVoided && (
+                                                <Box sx={{ mt: 1, color: "error.main" }}>
+                                                    <Typography variant="body2" fontWeight={700}>
+                                                        {tx.voidType === "RESTORE_BALANCE"
+                                                            ? "Void & Restore Customer Balance"
+                                                            : tx.voidType === "KEEP_BALANCE"
+                                                                ? "Void & Keep Customer Balance"
+                                                                : "Voided transaction"}
+                                                    </Typography>
+                                                    <Typography variant="caption" display="block">
+                                                        Reason: {tx.voidReason || "Not recorded"}
+                                                    </Typography>
+                                                    <Typography variant="caption" display="block">
+                                                        Voided: {tx.voidedAt
+                                                            ? new Date(tx.voidedAt).toLocaleString("en-GB", {
+                                                                timeZone: "Asia/Karachi"
+                                                            })
+                                                            : "Not recorded"}
+                                                    </Typography>
+                                                </Box>
+                                            )}
                                         </Box>
 
                                         {/* Col 7: Payment Mode Badge (Cash / Bank) */}
@@ -1071,16 +1550,68 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                                             )}
                                             <Typography
                                                 sx={{
-                                                    fontSize: "0.96rem",
+                                                    fontSize: "1.125rem",
                                                     fontWeight: 700,
-                                                    color: tx.isReturn || amtNum < 0 ? "#dc2626" : "text.primary",
+                                                    color: tx.isVoided || tx.isReturn || amtNum < 0 ? "#dc2626" : "text.primary",
+                                                     textDecoration: tx.isVoided ? "line-through" : "none",
                                                     lineHeight: 1.2
                                                 }}
                                             >
                                                 {isNaN(amtNum) || amtNum === 0 
                                                     ? "0" 
-                                                    : (amtNum < 0 ? `-Rs. ${Math.abs(amtNum).toLocaleString()}` : amtNum.toLocaleString())}
+                                                    : (amtNum < 0 ? `-Rs. ${formatMoney(Math.abs(amtNum))}` : formatMoney(amtNum))}
                                             </Typography>
+                                            {isAdmin &&
+                                                tx.receivingId &&
+                                                tx.classificationVersion === 3 && (
+                                                <Button
+                                                    size="small"
+                                                    onClick={() => openClassificationHistory(tx)}
+                                                    sx={{ mt: 1, fontSize: "0.7rem", textTransform: "none" }}
+                                                >
+                                                    Classification History
+                                                </Button>
+                                            )}
+
+                                            {(isAdmin ||
+                                                (session?.user?.role === "CASHIER" &&
+                                                checkPermission(session, "receiving-transactions", "classify_receiving"))) &&
+                                                !tx.isReturn &&
+                                                !tx.isVoided &&
+                                                tx.receivingId &&
+                                                Number(tx.unclassifiedReceivingAmount) > 0 && (
+                                                <Button
+                                                    size="small"
+                                                    color="warning"
+                                                    variant="outlined"
+                                                    onClick={() => openClassificationDialog(tx)}
+                                                    sx={{ mt: 1, fontSize: "0.7rem", textTransform: "none" }}
+                                                >
+                                                    Correct Classification
+                                                </Button>
+                                            )}
+
+                                            {isAdmin &&
+                                                !tx.isReturn &&
+                                                !tx.isVoided &&
+                                                tx.receivingId &&
+                                                amtNum > 0 &&
+                                                tx.source?.toUpperCase() !== "TRANSFER" && (
+                                                <Button
+                                                    size="small"
+                                                    color="error"
+                                                    variant="outlined"
+                                                    onClick={() => openVoidDialog(tx)}
+                                                    sx={{
+                                                        mt: 1,
+                                                        fontSize: "0.7rem",
+                                                        textTransform: "none"
+                                                    }}
+                                                >
+                                                    Void Transaction
+                                                </Button>
+                                            )}
+
                                         </Box>
                                     </Box>
                                 );
@@ -1089,6 +1620,380 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                     </Box>
                 )}
             </Paper>
+
+
+            <VoidDialog
+                open={Boolean(classificationHistory)}
+                onClose={() => setClassificationHistory(null)}
+                fullWidth
+                maxWidth="sm"
+            >
+                <VoidDialogTitle>
+                    Classification History
+                </VoidDialogTitle>
+
+                <VoidDialogContent dividers>
+                    <Typography fontWeight={700} sx={{ mb: 2 }}>
+                        Receipt: #{classificationHistory?.receiptNo}
+                    </Typography>
+
+                    {classificationHistory?.loading && (
+                        <Typography>Loading history...</Typography>
+                    )}
+
+                    {classificationHistory?.error && (
+                        <Typography color="error">
+                            {classificationHistory.error}
+                        </Typography>
+                    )}
+
+                    {classificationHistory?.entries?.map(entry => (
+                        <Box key={entry.id} sx={{
+                            border: "1px solid",
+                            borderColor: "divider",
+                            borderRadius: 2,
+                            p: 2,
+                            mb: 2
+                        }}>
+                            <Typography fontWeight={700}>
+                                {entry.correctedByName}
+                            </Typography>
+
+                            <Typography variant="caption">
+                                {new Date(entry.createdAt).toLocaleString("en-PK", {
+                                    timeZone: "Asia/Karachi"
+                                })}
+                            </Typography>
+
+                            <Typography sx={{ my: 1 }}>
+                                Reason: {entry.reason}
+                            </Typography>
+
+                            {[
+                                ["Product", "productAmount"],
+                                ["Stitching", "stitchingAmount"],
+                                ["Unclassified", "unclassifiedAmount"]
+                            ].map(([label, key]) => (
+                                <Typography key={key} variant="body2">
+                                    {label}: Rs. {formatMoney(Number(
+                                        entry.beforeData?.[key] ??
+                                        entry.beforeData?.unclassifiedReceivingAmount ??
+                                        0
+                                    ))} → Rs. {formatMoney(Number(
+                                        entry.afterData?.[key] || 0
+                                    ))}
+                                </Typography>
+                            ))}
+                        </Box>
+                    ))}
+                </VoidDialogContent>
+
+                <VoidDialogActions>
+                    <Button onClick={() => setClassificationHistory(null)}>
+                        Close
+                    </Button>
+                </VoidDialogActions>
+            </VoidDialog>
+
+            <VoidDialog
+                open={Boolean(classificationTarget)}
+                onClose={() => {
+                    if (!classificationSaving) setClassificationTarget(null);
+                }}
+                fullWidth
+                maxWidth="sm"
+            >
+                <VoidDialogTitle>
+                    Correct Receiving Classification
+                </VoidDialogTitle>
+
+                <VoidDialogContent dividers>
+                    <Typography fontWeight={700}>
+                        {classificationTarget?.accountName}
+                    </Typography>
+
+                    <Typography sx={{ mb: 2 }}>
+                        Receipt: #{classificationTarget?.receiptNo}
+                    </Typography>
+
+                    <Typography color="warning.main" fontWeight={700} sx={{ mb: 2 }}>
+                        Unclassified: Rs. {formatMoney(Number(
+                            classificationTarget?.unclassifiedReceivingAmount || 0
+                        ))}
+                    </Typography>
+
+                    <Box sx={{ display: "grid", gap: 2 }}>
+                        <label>
+                            Product Receiving
+                            <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={classificationProduct}
+                                disabled={classificationSaving}
+                                onChange={e => setClassificationProduct(e.target.value)}
+                                style={{ display: "block", width: "100%", padding: 10 }}
+                            />
+                        </label>
+
+                        <label>
+                            Stitching Receiving
+                            <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={classificationStitching}
+                                disabled={classificationSaving}
+                                onChange={e => setClassificationStitching(e.target.value)}
+                                style={{ display: "block", width: "100%", padding: 10 }}
+                            />
+                        </label>
+
+                        <Typography fontWeight={600}>
+                            Remaining Unclassified: Rs. {formatMoney(
+                                Number(classificationTarget?.unclassifiedReceivingAmount || 0)
+                                - Number(classificationProduct || 0)
+                                - Number(classificationStitching || 0)
+                            )}
+                        </Typography>
+
+                        <label>
+                            Correction Reason
+                            <textarea
+                                rows={3}
+                                maxLength={2000}
+                                value={classificationReason}
+                                disabled={classificationSaving}
+                                onChange={e => setClassificationReason(e.target.value)}
+                                style={{ display: "block", width: "100%", padding: 10 }}
+                            />
+                        </label>
+
+                        <Typography variant="body2" color="text.secondary">
+                            This correction changes receiving categories only.
+                            Customer balances, cash and bank balances remain unchanged.
+                        </Typography>
+
+                        {classificationError && (
+                            <Typography color="error">
+                                {classificationError}
+                            </Typography>
+                        )}
+                    </Box>
+                </VoidDialogContent>
+
+                <VoidDialogActions>
+                    <Button
+                        disabled={classificationSaving}
+                        onClick={() => setClassificationTarget(null)}
+                    >
+                        Cancel
+                    </Button>
+
+                    <Button
+                        variant="contained"
+                        disabled={
+                            classificationSaving ||
+                            !classificationReason.trim() ||
+                            !classificationProduct.trim() ||
+                            !classificationStitching.trim() ||
+                            !Number.isFinite(Number(classificationProduct)) ||
+                            !Number.isFinite(Number(classificationStitching)) ||
+                            Number(classificationProduct) < 0 ||
+                            Number(classificationStitching) < 0 ||
+                            Math.round(Number(classificationProduct) * 100) +
+                            Math.round(Number(classificationStitching) * 100) <= 0 ||
+                            Math.round(Number(classificationProduct) * 100) +
+                            Math.round(Number(classificationStitching) * 100) >
+                            Math.round(Number(classificationTarget?.unclassifiedReceivingAmount || 0) * 100)
+                        }
+                        onClick={submitClassification}
+                    >
+                        {classificationSaving ? "Saving..." : "Save Correction"}
+                    </Button>
+                </VoidDialogActions>
+            </VoidDialog>
+
+            <VoidDialog
+                open={Boolean(voidTarget)}
+                onClose={() => { if (!voidSubmitting) setVoidTarget(null); }}
+                fullWidth
+                maxWidth="sm"
+            >
+                <VoidDialogTitle sx={{ color: "error.main", fontWeight: 800 }}>
+                    Void Transaction
+                </VoidDialogTitle>
+
+                <VoidDialogContent dividers>
+                    <Typography fontWeight={700}>
+                        {voidTarget?.accountName}
+                    </Typography>
+
+                    <Typography sx={{ mb: 2 }}>
+                        Receipt: #{voidTarget?.receiptNo}
+                    </Typography>
+
+                    <Typography variant="h5" fontWeight={800} sx={{ mb: 2 }}>
+                        Rs. {formatMoney(Number(voidTarget?.amount || 0))}
+                    </Typography>
+
+                    <VoidRadioGroup
+                        value={voidType}
+                        onChange={e => setVoidType(e.target.value)}
+                    >
+                        <VoidFormControlLabel
+                            value="RESTORE_BALANCE"
+                            control={<VoidRadio />}
+                            label={
+                                <Box sx={{ py: 1 }}>
+                                    <Typography fontWeight={700}>
+                                        Void & Restore Customer Balance
+                                    </Typography>
+                                    <Typography dir="rtl" sx={{ mt: 0.5 }}>
+                                        یہ رقم کل وصولی سے نکال دی جائے گی اور دوبارہ گاہک کے ذمے واجب الادا ہو جائے گی۔
+                                    </Typography>
+                                </Box>
+                            }
+                        />
+
+                        <VoidFormControlLabel
+                            value="KEEP_BALANCE"
+                            control={<VoidRadio />}
+                            label={
+                                <Box sx={{ py: 1 }}>
+                                    <Typography fontWeight={700}>
+                                        Void & Keep Customer Balance
+                                    </Typography>
+                                    <Typography dir="rtl" sx={{ mt: 0.5 }}>
+                                        یہ رقم کل وصولی سے نکال دی جائے گی لیکن گاہک کے بقایا میں کوئی تبدیلی نہیں ہوگی۔
+                                    </Typography>
+                                </Box>
+                            }
+                        />
+                    </VoidRadioGroup>
+
+
+                    {voidPreviewLoading && (
+                        <Typography sx={{ mt: 2 }}>
+                            Calculating financial impact...
+                        </Typography>
+                    )}
+
+                    {voidPreviewError && (
+                        <Box sx={{
+                            mt: 2,
+                            p: 2,
+                            border: "1px solid",
+                            borderColor: "error.main",
+                            borderRadius: 2
+                        }}>
+                            <Typography color="error.main">
+                                {voidPreviewError}
+                            </Typography>
+                        </Box>
+                    )}
+
+                    {voidPreview &&
+                        voidPreview.voidType === voidType &&
+                        voidPreview.receivingId === voidTarget?.receivingId && (
+                        <Box sx={{
+                            mt: 2,
+                            p: 2,
+                            border: "1px solid",
+                            borderColor: "divider",
+                            borderRadius: 2
+                        }}>
+                            <Typography fontWeight={800} sx={{ mb: 1.5 }}>
+                                Financial Impact
+                            </Typography>
+
+                            {[
+                                ["Receiving reduction", voidPreview.receivingAdjustment],
+                                ["Cash adjustment", voidPreview.cashAdjustment],
+                                ["Bank adjustment", voidPreview.bankAdjustment],
+                                ["Current customer balance", voidPreview.customerBalanceBefore],
+                                ["Revised customer balance", voidPreview.customerBalanceAfter],
+                                ["Non-cash adjustment", voidPreview.nonCashAdjustment]
+                            ].map(([label, amount]) => (
+                                <Box key={label} sx={{
+                                    display: "flex",
+                                    justifyContent: "space-between",
+                                    gap: 2,
+                                    py: 0.6
+                                }}>
+                                    <Typography variant="body2">
+                                        {label}
+                                    </Typography>
+                                    <Typography fontWeight={700}>
+                                        Rs. {formatMoney(Number(amount))}
+                                    </Typography>
+                                </Box>
+                            ))}
+
+                            {voidPreview.bookings?.map(b => (
+                                <Box key={b.id} sx={{
+                                    mt: 2,
+                                    pt: 2,
+                                    borderTop: "1px solid",
+                                    borderColor: "divider"
+                                }}>
+                                    <Typography fontWeight={800}>
+                                        {b.bookingNumber}
+                                    </Typography>
+                                    <Typography variant="body2">
+                                        Advance: Rs. {formatMoney(b.advanceBefore)}
+                                        {" → "}
+                                        Rs. {formatMoney(b.advanceAfter)}
+                                    </Typography>
+                                    <Typography variant="body2">
+                                        Remaining: Rs. {formatMoney(b.remainingBefore)}
+                                        {" → "}
+                                        Rs. {formatMoney(b.remainingAfter)}
+                                    </Typography>
+                                </Box>
+                            ))}
+                        </Box>
+                    )}
+
+                    <VoidTextField
+                        fullWidth
+                        required
+                        multiline
+                        minRows={3}
+                        label="Reason for voiding"
+                        value={voidReason}
+                        onChange={e => setVoidReason(e.target.value)}
+                        inputProps={{ maxLength: 2000 }}
+                        sx={{ mt: 3 }}
+                    />
+
+                    <Typography color="error.main" variant="body2" sx={{ mt: 2 }}>
+                        The original transaction will remain in the audit history.
+                    </Typography>
+                    {voidSubmitError && (
+                        <Typography color="error.main" sx={{ mt: 2 }}>
+                            {voidSubmitError}
+                        </Typography>
+                    )}
+                </VoidDialogContent>
+
+                <VoidDialogActions>
+                    <Button
+                        disabled={voidSubmitting}
+                        onClick={() => setVoidTarget(null)}
+                    >
+                        Cancel
+                    </Button>
+                    <Button
+                        color="error"
+                        variant="contained"
+                        disabled={!canConfirmVoid}
+                        onClick={submitVoid}
+                    >
+                        {voidSubmitting ? "Processing..." : "Confirm Void"}
+                    </Button>
+                </VoidDialogActions>
+            </VoidDialog>
 
             {/* Bottom Bar: Showing range and Bottom Pagination */}
             <Box
@@ -1186,6 +2091,29 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                     gap: 2.5
                 }}
             >
+                {Number(summary?.unclassified?.count || 0) > 0 && (
+                    <Box sx={{
+                        width: "100%",
+                        p: 1.5,
+                        mb: 1,
+                        border: "1px solid #d97706",
+                        borderRadius: 2,
+                        bgcolor: "#fff7ed",
+                        color: "#92400e"
+                    }}>
+                        <Typography variant="subtitle2" fontWeight={700}>
+                            Payment Method Review Required
+                        </Typography>
+                        <Typography variant="body2">
+                            {formatCurrency(summary.unclassified.amount)}
+                            {" across "}
+                            {summary.unclassified.count}
+                            {" transaction(s) could not be classified as cash or bank. "}
+                            Included in total receiving.
+                        </Typography>
+                    </Box>
+                )}
+
                 {/* 1. Total Receiving Card */}
                 <Card
                     elevation={0}
@@ -1381,10 +2309,10 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                     </Typography>
                 </Card>
 
-                {/* 4. Ledger Receiving Card */}
+                {/* 4. Unclassified Receiving Card */}
                 <Card
                     elevation={0}
-                    onClick={() => handleCardClick("LEDGER")}
+                    onClick={() => handleCardClick("UNCLASSIFIED")}
                     sx={{
                         width: "100%",
                         height: "100%",
@@ -1396,8 +2324,8 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                         flexDirection: "column",
                         bgcolor: isDark ? "rgba(255, 255, 255, 0.02)" : "#ffffff",
                         border: "1px solid",
-                        borderColor: source === "LEDGER" ? "#d97706" : isDark ? "rgba(255, 255, 255, 0.08)" : "#e2e8f0",
-                        boxShadow: source === "LEDGER" ? "0 4px 16px rgba(217, 119, 6, 0.15)" : "none",
+                        borderColor: source === "UNCLASSIFIED" ? "#d97706" : isDark ? "rgba(255, 255, 255, 0.08)" : "#e2e8f0",
+                        boxShadow: source === "UNCLASSIFIED" ? "0 4px 16px rgba(217, 119, 6, 0.15)" : "none",
                         transition: "all 0.2s ease",
                         "&:hover": {
                             transform: "translateY(-2px)",
@@ -1421,7 +2349,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                             <FileText size={16} />
                         </Box>
                         <Typography sx={{ fontWeight: 600, fontSize: "0.88rem", color: "#374151" }}>
-                            Ledger Receiving
+                            Unclassified Receiving
                         </Typography>
                     </Box>
 
@@ -1435,14 +2363,156 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                             mb: 0.75
                         }}
                     >
-                        {formatCurrency(summary?.ledger?.amount)}
+                        {formatCurrency(
+                            Number(summary?.ledger?.amount || 0) +
+                            Number(summary?.unclassifiedReceiving?.amount || 0)
+                        )}
                     </Typography>
 
                     <Typography sx={{ fontSize: "0.8rem", color: "#6b7280", fontWeight: 500, mt: "auto" }}>
-                        {formatCount(summary?.ledger?.count)} ledger transactions
+                        {formatCount(
+                            Number(summary?.ledger?.count || 0) +
+                            Number(summary?.unclassifiedReceiving?.count || 0)
+                        )} unclassified transactions
                     </Typography>
                 </Card>
             </Box>
+
+            <Card lang="ur" dir="rtl" elevation={0} sx={{
+                textAlign: "right",
+                fontFamily: '"Noto Nastaliq Urdu", "Jameel Noori Nastaleeq", "Noto Naskh Arabic", Tahoma, Arial, sans-serif',
+                "& .MuiTypography-root": {
+                    fontFamily: "inherit",
+                    fontSize: "19px",
+                    fontWeight: 500,
+                    lineHeight: 2.3,
+                    color: "text.primary"
+                },
+                "& .MuiTypography-h6": {
+                    fontSize: "25px",
+                    fontWeight: 800
+                },
+                "& .MuiTypography-caption": {
+                    fontSize: "17px",
+                    display: "block",
+                    lineHeight: 2.3
+                },
+                "& .MuiTypography-root[dir=ltr]": {
+                    fontFamily: "Arial, sans-serif",
+                    fontWeight: 700,
+                    lineHeight: 1.8
+                },
+                "& .MuiTypography-h5": {
+                    fontSize: "26px",
+                    fontWeight: 800
+                },
+                "& .MuiTypography-h5.MuiTypography-root[dir=ltr]": {
+                    fontWeight: 800
+                },
+                mt: 3, p: 3, borderRadius: 3,
+                border: "1px solid", borderColor: "divider"
+            }}>
+                <Typography variant="h6" fontWeight={800}>
+                    برانچوں کا حساب
+                </Typography>
+
+                <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                    {datePreset === "TODAY" ? "آج کی وصولیوں کا خلاصہ" : datePreset === "YESTERDAY" ? "گزشتہ روز کی وصولیوں کا خلاصہ" : datePreset === "THIS_MONTH" ? "اس ماہ کی وصولیوں کا خلاصہ" : "دکھائی گئی تاریخوں کی وصولیوں کا حساب"}
+                </Typography>
+
+                {loading ? (
+                    <Typography color="text.secondary">
+                        برانچوں کے حساب کی تفصیل لوڈ ہو رہی ہے۔۔۔
+                    </Typography>
+                ) : !interbranchSummary ? (
+                    <Typography color="error">
+                        برانچوں کے حساب کی تفصیل دستیاب نہیں ہے۔
+                    </Typography>
+                ) : (
+                    <>
+                        <Box sx={{
+                            display: "grid",
+                            gridTemplateColumns: {
+                                xs: "1fr",
+                                md: "repeat(2, minmax(0, 1fr))"
+                            },
+                            gap: 2
+                        }}>
+                            {interbranchSummary.rows.map(r => (
+                                <Box key={r.branchId} sx={{
+                                    p: 2, borderRadius: 2,
+                                    border: "1px solid",
+                                    borderColor: "divider"
+                                }}>
+                                    <Typography fontWeight={800} sx={{ mb: 2 }}>
+                                        {r.branchId === 1 ? "ڈنگہ برانچ (GR)" : "کھاریاں برانچ (GC)"}
+                                    </Typography>
+
+                                    {[
+                                        ["کل وصول شدہ رقم", r.collected],
+                                        ["اپنی برانچ کے لیے وصول شدہ رقم (تصدیق شدہ)", r.own],
+                                        ["رقم جس کی برانچ ابھی معلوم نہیں", r.unallocated]
+                                    ].map(([label, value]) => (
+                                        <Box key={label} sx={{
+                                            display: "flex",
+                                            justifyContent: "space-between",
+                                            gap: 2, mb: 1
+                                        }}>
+                                            <Typography variant="body2">
+                                                {label}
+                                            </Typography>
+                                            <Typography dir="ltr" fontWeight={600} sx={{ whiteSpace: "nowrap" }}>
+                                                {formatCurrency(value)}
+                                            </Typography>
+                                        </Box>
+                                    ))}
+
+                                    <Box sx={{
+                                        mt: 2, pt: 2,
+                                        borderTop: "1px solid",
+                                        borderColor: "divider"
+                                    }}>
+                                        <Typography variant="body2" color="text.secondary">
+                                            {r.otherBranchId === 1 ? "ڈنگہ" : "کھاریاں"} برانچ کے لیے وصول شدہ رقم
+                                        </Typography>
+                                        <Typography dir="ltr" sx={{ textAlign: "right" }} variant="h5" fontWeight={800} color="warning.main">
+                                            {formatCurrency(r.other)}
+                                        </Typography>
+                                        <Typography variant="caption" color="text.secondary">
+                                            دکھائی گئی تاریخوں میں دوسری برانچ کے لیے {formatCount(r.crossCount)} وصولیاں
+                                        </Typography>
+                                    </Box>
+                                </Box>
+                            ))}
+                        </Box>
+
+                        <Box sx={{
+                            mt: 2, p: 2, borderRadius: 2,
+                            bgcolor: "action.hover"
+                        }}>
+                            <Typography variant="body2" fontWeight={600}>
+                                برانچوں کے درمیان باقی حساب
+                            </Typography>
+
+                            <Typography dir="ltr" variant="h5" fontWeight={800} sx={{ mt: 0.5, textAlign: "right" }}>
+                                {formatCurrency(interbranchSummary.balances.netOutstanding)}
+                            </Typography>
+
+                            <Typography variant="body2" color="text.secondary">
+                                {interbranchSummary.balances.payableFromBranchId
+                                    ? (interbranchSummary.balances.payableFromBranchId === 1
+                                        ? "ڈنگہ برانچ نے کھاریاں برانچ کو یہ رقم دینی ہے۔"
+                                        : "کھاریاں برانچ نے ڈنگہ برانچ کو یہ رقم دینی ہے۔")
+                                    : "دونوں برانچوں کا حساب برابر ہے۔ کسی برانچ نے کوئی رقم نہیں دینی۔"}
+                            </Typography>
+
+                            <Typography variant="caption" color="text.secondary">
+                                یہ تمام پچھلا اور موجودہ حساب ملا کر باقی رقم ہے۔ جو رقم پہلے ادا ہو چکی ہے، وہ اس میں شامل نہیں ہے۔ تاریخ بدلنے سے یہ باقی رقم نہیں بدلے گی۔
+                            </Typography>
+                        </Box>
+                    </>
+                )}
+            </Card>
         </Box>
     );
 }

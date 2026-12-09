@@ -1,5 +1,12 @@
 "use client";
 
+import { formatMoney } from "@/lib/formatMoney.mjs";
+
+import { matchesCustomerPhone } from "@/lib/customerPhoneSearch.mjs";
+
+
+import { submitWithDrWarning } from "@/lib/submitWithDrWarning";
+
 import { useState, useEffect } from "react";
 import { useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
@@ -173,7 +180,7 @@ export default function LedgerManagementClient({
                 throw new Error("Full pay requires paying the entire remaining amount");
             }
 
-            const res = await fetch("/api/bookings/pay", {
+            const res = await submitWithDrWarning("/api/bookings/pay", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -303,7 +310,7 @@ export default function LedgerManagementClient({
             const measurementNo = (c.measurementNo || "").toLowerCase();
             return name.includes(q) ||
                    fatherName.includes(q) ||
-                   phone.includes(q) ||
+                   matchesCustomerPhone(phone, q) ||
                    code.includes(q) ||
                    address.includes(q) ||
                    measurementNo.includes(q);
@@ -405,19 +412,23 @@ export default function LedgerManagementClient({
         setLoading(true);
         setError("");
         try {
-            const res = await fetch("/api/ledger", {
+            const res = await submitWithDrWarning("/api/ledger", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(formData),
             });
 
+            const data = await res.json();
             if (!res.ok) {
-                const data = await res.json();
                 throw new Error(data.error || "Failed to create ledger entry");
             }
 
-            setRefetchTrigger(prev => prev + 1);
-            setSuccessMessage("Entry saved successfully!");
+            if (data.pending) {
+                setSuccessMessage(data.message || "Payment submitted for cashier approval.");
+            } else {
+                setRefetchTrigger(prev => prev + 1);
+                setSuccessMessage("Entry saved successfully!");
+            }
             setShowForm(false);
         } catch (err) {
             setError(err.message);
@@ -542,7 +553,7 @@ export default function LedgerManagementClient({
                                                 lineHeight: 1.2,
                                             }}
                                         >
-                                            Rs. {(value || 0).toLocaleString()}
+                                            Rs. {formatMoney((value || 0))}
                                         </Typography>
                                     </Box>
                                     <Box
@@ -733,7 +744,7 @@ export default function LedgerManagementClient({
                         {filterCustomer && (
                             <Chip
                                 icon={<Wallet size={15} />}
-                                label={`Balance: Rs. ${(filterCustomer.balance || 0).toLocaleString()}`}
+                                label={`Balance: Rs. ${formatMoney((filterCustomer.balance || 0))}`}
                                 color={filterCustomer.balance >= 0 ? "success" : "error"}
                                 variant="filled"
                                 sx={{ alignSelf: "center", fontWeight: 600, borderRadius: 2 }}
@@ -795,7 +806,9 @@ export default function LedgerManagementClient({
                                     let running = initialBalance;
                                     return entries
                                         .slice()
-                                        .sort((a, b) => new Date(a.entryDate) - new Date(b.entryDate) || a.id - b.id)
+                                        .sort((a, b) => new Date(a.entryDate) - new Date(b.entryDate) ||
+                new Date(a.createdAt) - new Date(b.createdAt) ||
+                a.id - b.id)
                                         .map((entry) => {
                                             const preBalance = running;
                                             const debitAmt = entry.type === "DEBIT" ? parseFloat(entry.amount) : 0;
@@ -918,29 +931,29 @@ export default function LedgerManagementClient({
                                                         )}
                                                     </TableCell>
                                                     <TableCell align="right">
-                                                        <Typography variant="body2" sx={{ fontWeight: 500 }}>
-                                                            Rs. {preBalance.toLocaleString()}
+                                                        <Typography variant="body1" fontSize={16} sx={{ fontWeight: 500 }}>
+                                                            Rs. {formatMoney(preBalance)}
                                                         </Typography>
                                                     </TableCell>
                                                     <TableCell align="right">
                                                         <Typography
-                                                            variant="body2"
+                                                            variant="body1" fontSize={16}
                                                             sx={{ fontWeight: 600, color: debitAmt > 0 ? "primary.main" : "text.disabled" }}
                                                         >
-                                                            {debitAmt > 0 ? `Rs. ${debitAmt.toLocaleString()}` : "—"}
+                                                            {debitAmt > 0 ? `Rs. ${formatMoney(debitAmt)}` : "—"}
                                                         </Typography>
                                                     </TableCell>
                                                     <TableCell align="right">
                                                         <Typography
-                                                            variant="body2"
+                                                            variant="body1" fontSize={16}
                                                             sx={{ fontWeight: 600, color: creditAmt > 0 ? "error.dark" : "text.disabled" }}
                                                         >
-                                                            {creditAmt > 0 ? `Rs. ${creditAmt.toLocaleString()}` : "—"}
+                                                            {creditAmt > 0 ? `Rs. ${formatMoney(creditAmt)}` : "—"}
                                                         </Typography>
                                                     </TableCell>
                                                     <TableCell align="right">
                                                         <Chip
-                                                            label={`Rs. ${currentBal.toLocaleString()}`}
+                                                            label={`Rs. ${formatMoney(currentBal)}`}
                                                             size="small"
                                                             color={currentBal >= 0 ? "success" : "error"}
                                                             variant={currentBal >= 0 ? "outlined" : "filled"}
@@ -1217,7 +1230,7 @@ export default function LedgerManagementClient({
                         {formData.type === "DEBIT" && (
                             <Grid size={{ xs: 12 }}>
                                 <Alert severity="info" variant="outlined" sx={{ py: 0.5, borderRadius: 2 }}>
-                                    ℹ <b>Charge / Debit:</b> This will increase the customer's balance/debt.
+                                    ℹ <b>Charge / Debit:</b> This will increase the customer&apos;s balance/debt.
                                 </Alert>
                             </Grid>
                         )}
@@ -1243,7 +1256,7 @@ export default function LedgerManagementClient({
                                         </Typography>
                                         <Typography variant="body1" fontWeight={700}>
                                             {selectedFormCustomer.name} — Rs.{" "}
-                                            {(selectedFormCustomer.balance || 0).toLocaleString()}
+                                            {formatMoney((selectedFormCustomer.balance || 0))}
                                         </Typography>
                                     </Box>
                                     <Chip
@@ -1330,17 +1343,17 @@ export default function LedgerManagementClient({
                                 
                                 <Grid size={{ xs: 4 }}>
                                     <Typography variant="caption" color="text.secondary" display="block">TOTAL AMOUNT</Typography>
-                                    <Typography variant="body2" fontWeight={600}>Rs. {parseFloat(payBooking.totalAmount || 0).toLocaleString()}</Typography>
+                                    <Typography variant="body1" fontSize={16} fontWeight={600}>Rs. {formatMoney(parseFloat(payBooking.totalAmount || 0))}</Typography>
                                 </Grid>
                                 <Grid size={{ xs: 4 }}>
                                     <Typography variant="caption" color="text.secondary" display="block">DISCOUNT</Typography>
-                                    <Typography variant="body2" fontWeight={600} color="error.main">
-                                        Rs. {(payBooking.items || []).reduce((s, i) => s + parseFloat(i.discount || 0), 0).toLocaleString()}
+                                    <Typography variant="body1" fontSize={16} fontWeight={600} color="error.main">
+                                        Rs. {formatMoney((payBooking.items || []).reduce((s, i) => s + parseFloat(i.discount || 0), 0))}
                                     </Typography>
                                 </Grid>
                                 <Grid size={{ xs: 4 }}>
                                     <Typography variant="caption" color="text.secondary" display="block">ADVANCE PAID</Typography>
-                                    <Typography variant="body2" fontWeight={600} color="success.main">Rs. {parseFloat(payBooking.advanceAmount || 0).toLocaleString()}</Typography>
+                                    <Typography variant="body1" fontSize={16} fontWeight={600} color="success.main">Rs. {formatMoney(parseFloat(payBooking.advanceAmount || 0))}</Typography>
                                 </Grid>
                                 
                                 <Grid size={{ xs: 12 }}>
@@ -1349,8 +1362,8 @@ export default function LedgerManagementClient({
                                 
                                 <Grid size={{ xs: 12 }} sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                     <Typography variant="subtitle2" fontWeight={700} color="text.primary">Current Balance Due:</Typography>
-                                    <Typography variant="subtitle1" fontWeight={800} color="#b91c1c">
-                                        Rs. {parseFloat(payBooking.remainingAmount || 0).toLocaleString()}
+                                    <Typography variant="subtitle1" fontSize={18} fontWeight={800} color="#b91c1c">
+                                        Rs. {formatMoney(parseFloat(payBooking.remainingAmount || 0))}
                                     </Typography>
                                 </Grid>
                             </Grid>
@@ -1522,7 +1535,7 @@ export default function LedgerManagementClient({
                                                             <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
                                                                 {item.selectedOptions.map(so => (
                                                                     <Chip key={so.id} size="small"
-                                                                        label={`${so.stitchingOption?.name} – Rs.${parseFloat(so.price).toLocaleString()}`}
+                                                                        label={`${so.stitchingOption?.name} – Rs.${formatMoney(parseFloat(so.price))}`}
                                                                         sx={{ bgcolor: '#f5f3ff', color: '#7c3aed', fontSize: '0.7rem', height: 20 }} />
                                                                 ))}
                                                             </Box>
@@ -1547,15 +1560,15 @@ export default function LedgerManagementClient({
                                 <Box sx={{ width: 250 }}>
                                     <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 1 }}>
                                         <Typography variant="body2">Total Amount:</Typography>
-                                        <Typography variant="body2" fontWeight="bold">Rs. {parseFloat(selectedBooking.totalAmount).toFixed(2)}</Typography>
+                                        <Typography variant="body1" fontSize={16} fontWeight="bold">Rs. {formatMoney(selectedBooking.totalAmount)}</Typography>
                                     </Box>
                                     <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 1 }}>
                                         <Typography variant="body2">Advance:</Typography>
-                                        <Typography variant="body2" fontWeight="bold">Rs. {parseFloat(selectedBooking.advanceAmount).toFixed(2)}</Typography>
+                                        <Typography variant="body1" fontSize={16} fontWeight="bold">Rs. {formatMoney(selectedBooking.advanceAmount)}</Typography>
                                     </Box>
                                     <Box sx={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid #ddd', pt: 1 }}>
                                         <Typography variant="body2">Remaining:</Typography>
-                                        <Typography variant="body2" fontWeight="bold" color="error">Rs. {parseFloat(selectedBooking.remainingAmount).toFixed(2)}</Typography>
+                                        <Typography variant="body1" fontSize={16} fontWeight="bold" color="error">Rs. {formatMoney(selectedBooking.remainingAmount)}</Typography>
                                     </Box>
                                 </Box>
                             </Box>
@@ -1614,8 +1627,8 @@ export default function LedgerManagementClient({
                                             <TableRow key={item.id}>
                                                 <TableCell>{item.product?.name || "—"}</TableCell>
                                                 <TableCell align="center">{item.quantity}</TableCell>
-                                                <TableCell align="right">Rs. {parseFloat(item.unitPrice || 0).toLocaleString()}</TableCell>
-                                                <TableCell align="right" style={{ fontWeight: 700 }}>Rs. {parseFloat(item.totalPrice || 0).toLocaleString()}</TableCell>
+                                                <TableCell align="right">Rs. {formatMoney(parseFloat(item.unitPrice || 0))}</TableCell>
+                                                <TableCell align="right" style={{ fontWeight: 700 }}>Rs. {formatMoney(parseFloat(item.totalPrice || 0))}</TableCell>
                                             </TableRow>
                                         ))}
                                     </TableBody>
@@ -1625,7 +1638,7 @@ export default function LedgerManagementClient({
                             <Box sx={{ display: 'flex', justifyContent: 'flex-end', mt: 1 }}>
                                 <Box sx={{ textAlign: 'right' }}>
                                     <Typography variant="caption" color="text.secondary" display="block">Refund Total</Typography>
-                                    <Typography variant="h6" fontWeight="bold" color="error.main">Rs. {parseFloat(selectedSaleReturn.totalAmount).toLocaleString()}</Typography>
+                                    <Typography variant="h6" fontWeight="bold" color="error.main">Rs. {formatMoney(parseFloat(selectedSaleReturn.totalAmount))}</Typography>
                                 </Box>
                             </Box>
 

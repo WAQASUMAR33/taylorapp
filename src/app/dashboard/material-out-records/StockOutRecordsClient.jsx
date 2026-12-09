@@ -1,5 +1,7 @@
 "use client";
 
+import { formatMoney } from "@/lib/formatMoney.mjs";
+
 import { useState, useMemo } from "react";
 import { useSession } from "next-auth/react";
 import { checkPermission } from "@/lib/permissions";
@@ -112,7 +114,7 @@ export default function StockOutRecordsClient({ initialRecords, materials }) {
                             Total Out Value
                         </Typography>
                         <Typography variant="h4" fontWeight={800} color="text.primary" sx={{ mt: 0.5 }}>
-                            Rs. {totalOutValue.toLocaleString()}
+                            Rs. {formatMoney(totalOutValue)}
                         </Typography>
                     </Card>
                 </Grid>
@@ -247,12 +249,12 @@ export default function StockOutRecordsClient({ initialRecords, materials }) {
                                         </TableCell>
                                         <TableCell align="right">
                                             <Typography variant="body2" fontWeight={500}>
-                                                Rs. {record.material.price.toLocaleString()}
+                                                Rs. {formatMoney(record.material.price)}
                                             </Typography>
                                         </TableCell>
                                         <TableCell align="right">
                                             <Typography variant="body2" fontWeight={700} color="error.main">
-                                                Rs. {(record.quantity * record.material.price).toLocaleString()}
+                                                Rs. {formatMoney((record.quantity * record.material.price))}
                                             </Typography>
                                         </TableCell>
                                         <TableCell sx={{ maxWidth: 260 }}>

@@ -1,5 +1,7 @@
 "use client";
 
+import { formatMoney } from "@/lib/formatMoney.mjs";
+
 import { useState, useMemo } from "react";
 import { useSession } from "next-auth/react";
 import { checkPermission } from "@/lib/permissions";
@@ -323,7 +325,7 @@ export default function ExpenseManagementClient({ initialExpenses, branches = []
                             {hasFilters ? "Filtered Total" : "Total Expenses"}
                         </Typography>
                         <Typography variant="h5" fontWeight={800} color="primary.main" sx={{ mt: 0.5 }}>
-                            PKR {totalFiltered.toLocaleString("en-PK", { minimumFractionDigits: 2 })}
+                            PKR {formatMoney(totalFiltered)}
                         </Typography>
                         <Typography variant="caption" color="text.secondary">
                             {filtered.length} record{filtered.length !== 1 ? "s" : ""}
@@ -412,9 +414,7 @@ export default function ExpenseManagementClient({ initialExpenses, branches = []
                                         </TableCell>
                                         <TableCell align="right">
                                             <Typography fontWeight={700} color="error.main">
-                                                {parseFloat(expense.amount).toLocaleString("en-PK", {
-                                                    minimumFractionDigits: 2,
-                                                })}
+                                                {formatMoney(parseFloat(expense.amount))}
                                             </Typography>
                                         </TableCell>
                                         <TableCell sx={{ maxWidth: 220 }}>

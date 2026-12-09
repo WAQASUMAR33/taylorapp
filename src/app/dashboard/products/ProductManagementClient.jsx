@@ -1,6 +1,9 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { formatMoney } from "@/lib/formatMoney.mjs";
+
+import { Fragment, useState, useEffect, useMemo } from "react";
+import ProductHistory from "./ProductHistory";
 import { useSession } from "next-auth/react";
 import { checkPermission } from "@/lib/permissions";
 import {
@@ -10,6 +13,7 @@ import {
     Typography,
     TextField,
     InputAdornment,
+    Autocomplete,
     Card,
     CircularProgress,
     Alert,
@@ -98,6 +102,8 @@ export function getProductBranchStock(prod, branchId) {
 }
 
 export default function ProductManagementClient({ initialProducts = [], initialBranches = [] }) {
+    const [openHistoryId, setOpenHistoryId] = useState(null);
+
     const { data: session, status } = useSession();
     const isAdmin = String(session?.user?.role || "").trim().toUpperCase() === "ADMIN" || Boolean(session?.user?.isAdmin);
     const canView = isAdmin || checkPermission(session, "products", "view") || session?.user?.role === "STAFF" || session?.user?.role === "MANAGER";
@@ -251,6 +257,9 @@ export default function ProductManagementClient({ initialProducts = [], initialB
     // Quick transfer modal for any product
     const [quickTransferOpen, setQuickTransferOpen] = useState(false);
     const [quickTransferProductId, setQuickTransferProductId] = useState("");
+    const [quickTransferInput, setQuickTransferInput] = useState("");
+    const [quickTransferLoading, setQuickTransferLoading] = useState(false);
+    const [quickTransferError, setQuickTransferError] = useState("");
 
     // Direct stock adjustment values
     const [quickStockValues, setQuickStockValues] = useState({});
@@ -350,7 +359,7 @@ export default function ProductManagementClient({ initialProducts = [], initialB
             .replace(/&/g, "&amp;")
             .replace(/</g, "&lt;")
             .replace(/>/g, "&gt;");
-        const price = `Rs. ${parseFloat(printProduct.unitPrice || 0).toLocaleString()}`;
+        const price = `Rs. ${formatMoney(parseFloat(printProduct.unitPrice || 0))}`;
 
         const brandName = (printBrandTitle?.trim() || getBranchBrandingTitle(printBranchId) || "Grace Cloth & Tailors")
             .replace(/&/g, "&amp;")
@@ -637,9 +646,32 @@ ${Array(Math.max(1, printQty)).fill(sticker).join("\n")}
         fetchSoldOutRecords(initialBranch);
     };
 
-    const handleOpenQuickTransfer = () => {
-        setQuickTransferProductId(products[0]?.id ? String(products[0].id) : "");
+    const handleOpenQuickTransfer = async () => {
+        setQuickTransferProductId("");
+        setQuickTransferInput("");
+        setQuickTransferError("");
+        setQuickTransferLoading(true);
         setQuickTransferOpen(true);
+
+        try {
+            const res = await fetch("/api/products", {
+                cache: "no-store"
+            });
+
+            const data = await res.json();
+
+            if (!res.ok || !Array.isArray(data)) {
+                throw new Error(data.error || "Failed to refresh products");
+            }
+
+            setProducts(data);
+        } catch (err) {
+            setQuickTransferError(
+                "Could not refresh products. Please reopen this window."
+            );
+        } finally {
+            setQuickTransferLoading(false);
+        }
     };
 
     const handleStartTransferForProduct = (prod) => {
@@ -974,7 +1006,7 @@ ${Array(Math.max(1, printQty)).fill(sticker).join("\n")}
                                             Total Stock Cost Value
                                         </Typography>
                                         <Typography variant="h4" fontWeight="bold" sx={{ color: "#ffffff !important", mt: 0.5 }}>
-                                            Rs. {totalStockCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                            Rs. {formatMoney(totalStockCost)}
                                         </Typography>
                                         <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.8) !important", display: "block", mt: 0.5 }}>
                                             Inventory purchase value
@@ -999,7 +1031,7 @@ ${Array(Math.max(1, printQty)).fill(sticker).join("\n")}
                                             Total Stock Retail Value
                                         </Typography>
                                         <Typography variant="h4" fontWeight="bold" sx={{ color: "#ffffff !important", mt: 0.5 }}>
-                                            Rs. {totalStockSale.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                            Rs. {formatMoney(totalStockSale)}
                                         </Typography>
                                         <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.8) !important", display: "block", mt: 0.5 }}>
                                             Expected retail sales value
@@ -1100,7 +1132,8 @@ ${Array(Math.max(1, printQty)).fill(sticker).join("\n")}
                                     const allStoresStock = getProductBranchStock(prod, "ALL");
 
                                     return (
-                                        <TableRow key={prod.id} sx={{ "&:hover": { bgcolor: "action.hover" }, transition: "background-color 0.2s" }}>
+                                        <Fragment key={prod.id}>
+                                        <TableRow sx={{ "&:hover": { bgcolor: "action.hover" }, transition: "background-color 0.2s" }}>
                                             <TableCell>
                                                 <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
                                                     <Avatar
@@ -1116,6 +1149,51 @@ ${Array(Math.max(1, printQty)).fill(sticker).join("\n")}
                                                     </Avatar>
                                                     <Box>
                                                         <Typography variant="subtitle2" fontWeight={600}>{prod.name}</Typography>
+                                                        <Button
+                                                            size="small"
+                                                            variant={openHistoryId === prod.id ? "outlined" : "contained"}
+                                                            disableElevation
+                                                            startIcon={<History size={16} />}
+                                                            endIcon={
+                                                                <span style={{ fontSize: "12px" }}>
+                                                                    {openHistoryId === prod.id ? "▲" : "▼"}
+                                                                </span>
+                                                            }
+                                                            aria-expanded={openHistoryId === prod.id}
+                                                            onClick={() => setOpenHistoryId(
+                                                                current => current === prod.id ? null : prod.id
+                                                            )}
+                                                            sx={{
+                                                                display: "flex",
+                                                                textTransform: "none",
+                                                                fontSize: "0.78rem",
+                                                                fontWeight: 700,
+                                                                px: 1.25,
+                                                                py: 0.5,
+                                                                mt: 0.75,
+                                                                mb: 0.5,
+                                                                minHeight: 30,
+                                                                borderRadius: "6px",
+                                                                borderColor: "#2563eb",
+                                                                color: openHistoryId === prod.id
+                                                                    ? "#1d4ed8"
+                                                                    : "#ffffff",
+                                                                bgcolor: openHistoryId === prod.id
+                                                                    ? "#dbeafe"
+                                                                    : "#2563eb",
+                                                                "&:hover": {
+                                                                    borderColor: "#1d4ed8",
+                                                                    bgcolor: openHistoryId === prod.id
+                                                                        ? "#bfdbfe"
+                                                                        : "#1d4ed8"
+                                                                }
+                                                            }}
+                                                        >
+                                                            {openHistoryId === prod.id
+                                                                ? "Hide History"
+                                                                : "View History"}
+                                                        </Button>
+
                                                         {prod.description && (
                                                             <Typography variant="caption" color="text.secondary">{prod.description}</Typography>
                                                         )}
@@ -1195,14 +1273,14 @@ ${Array(Math.max(1, printQty)).fill(sticker).join("\n")}
 
                                             {isAdmin && (
                                                 <TableCell>
-                                                    <Typography variant="body2" fontWeight={500}>
-                                                        Rs. {parseFloat(prod.costPrice || 0).toLocaleString()}
+                                                    <Typography variant="body1" fontSize={16} fontWeight={500}>
+                                                        Rs. {formatMoney(parseFloat(prod.costPrice || 0))}
                                                     </Typography>
                                                 </TableCell>
                                             )}
                                             <TableCell>
-                                                <Typography variant="body2" fontWeight={700} color="success.main">
-                                                    Rs. {parseFloat(prod.unitPrice || 0).toLocaleString()}
+                                                <Typography variant="body1" fontSize={16} fontWeight={700} color="success.main">
+                                                    Rs. {formatMoney(parseFloat(prod.unitPrice || 0))}
                                                 </Typography>
                                             </TableCell>
                                             <TableCell align="right">
@@ -1240,6 +1318,27 @@ ${Array(Math.max(1, printQty)).fill(sticker).join("\n")}
                                                 </Box>
                                             </TableCell>
                                         </TableRow>
+
+                                        {openHistoryId === prod.id && (
+                                            <TableRow>
+                                                <TableCell
+                                                    colSpan={isAdmin ? 6 : 5}
+                                                    sx={{
+                                                        p: 2,
+                                                        bgcolor: "action.hover"
+                                                    }}
+                                                >
+                                                    <ProductHistory
+                                                        key={`${prod.id}-${selectedBranchId}`}
+                                                        product={prod}
+                                                        branches={branches}
+                                                        isAdmin={isAdmin}
+                                                        selectedBranchId={selectedBranchId}
+                                                    />
+                                                </TableCell>
+                                            </TableRow>
+                                        )}
+                                        </Fragment>
                                     );
                                 })
                             ) : (
@@ -2149,8 +2248,8 @@ ${Array(Math.max(1, printQty)).fill(sticker).join("\n")}
                                                             )}
                                                         </TableCell>
                                                         <TableCell>
-                                                            <Typography variant="body2" fontWeight={600}>
-                                                                Rs. {item.unitPrice.toLocaleString()}
+                                                            <Typography variant="body1" fontSize={16} fontWeight={600}>
+                                                                Rs. {formatMoney(item.unitPrice)}
                                                             </Typography>
                                                         </TableCell>
                                                         <TableCell align="right">
@@ -2215,21 +2314,167 @@ ${Array(Math.max(1, printQty)).fill(sticker).join("\n")}
                         Select any product to transfer inventory between branches:
                     </Typography>
 
-                    <FormControl fullWidth size="small" sx={{ mb: 2.5 }}>
-                        <InputLabel id="quick-prod-select-label">Select Product</InputLabel>
-                        <Select
-                            labelId="quick-prod-select-label"
-                            label="Select Product"
-                            value={quickTransferProductId}
-                            onChange={(e) => setQuickTransferProductId(e.target.value)}
-                        >
-                            {products.map(p => (
-                                <MenuItem key={p.id} value={String(p.id)}>
-                                    {p.name} ({p.sku}) — Total: {p.quantity} units
-                                </MenuItem>
-                            ))}
-                        </Select>
-                    </FormControl>
+                    {quickTransferError && (
+                        <Alert severity="warning" sx={{ mb: 2 }}>
+                            {quickTransferError}
+                        </Alert>
+                    )}
+
+                    <Autocomplete
+                        fullWidth
+                        size="small"
+                        autoHighlight
+                        openOnFocus
+                        loading={quickTransferLoading}
+                        readOnly={quickTransferLoading}
+                        options={products || []}
+                        value={
+                            products.find(p =>
+                                String(p.id) === String(quickTransferProductId)
+                            ) || null
+                        }
+                        inputValue={quickTransferInput}
+                        onInputChange={(_, value, reason) => {
+                            setQuickTransferInput(value);
+                            if (reason === "input" || reason === "clear") {
+                                setQuickTransferProductId("");
+                            }
+                        }}
+                        onChange={(_, product) => {
+                            setQuickTransferProductId(
+                                product ? String(product.id) : ""
+                            );
+                        }}
+                        isOptionEqualToValue={(a, b) =>
+                            String(a.id) === String(b.id)
+                        }
+                        getOptionLabel={p =>
+                            `${p.name || ""} (${p.sku || ""})`
+                        }
+                        filterOptions={(options, state) => {
+                            const q = state.inputValue.trim().toLowerCase();
+
+                            const exact = p =>
+                                q && [p.barcode, p.sku].some(
+                                    v => String(v ?? "").toLowerCase() === q
+                                );
+
+                            return options
+                                .filter(p =>
+                                    !q || [p.name, p.sku, p.barcode].some(
+                                        v => String(v ?? "")
+                                            .toLowerCase().includes(q)
+                                    )
+                                )
+                                .sort((a, b) =>
+                                    Number(Boolean(exact(b))) -
+                                    Number(Boolean(exact(a)))
+                                )
+                                .slice(0, 30);
+                        }}
+                        onKeyDown={event => {
+                            if (event.key !== "Enter") return;
+
+                            event.preventDefault();
+
+                            if (quickTransferLoading) {
+                                event.defaultMuiPrevented = true;
+                                return;
+                            }
+
+                            const q = quickTransferInput.trim().toLowerCase();
+                            if (!q) return;
+
+                            const matches = products.filter(p =>
+                                [p.barcode, p.sku].some(v =>
+                                    String(v ?? "").toLowerCase() === q
+                                )
+                            );
+
+                            if (matches.length === 1) {
+                                event.defaultMuiPrevented = true;
+                                setQuickTransferError("");
+                                const product = matches[0];
+                                setQuickTransferProductId(String(product.id));
+                                setQuickTransferInput(
+                                    `${product.name} (${product.sku || ""})`
+                                );
+                            } else if (matches.length > 1) {
+                                event.defaultMuiPrevented = true;
+                                setQuickTransferError(
+                                    "Multiple products match this code. Please select the correct product."
+                                );
+                            }
+                        }}
+                        renderOption={(props, product) => {
+                            const { key, ...optionProps } = props;
+
+                            return (
+                                <Box
+                                    component="li"
+                                    key={product.id}
+                                    {...optionProps}
+                                    sx={{
+                                        display: "block !important",
+                                        py: 1.25,
+                                        borderBottom: "1px solid",
+                                        borderColor: "divider"
+                                    }}
+                                >
+                                    <Typography variant="body2" fontWeight={700}>
+                                        {product.name}
+                                    </Typography>
+
+                                    <Typography
+                                        variant="caption"
+                                        color="text.secondary"
+                                        sx={{ overflowWrap: "anywhere" }}
+                                    >
+                                        Code: {product.sku || "—"}
+                                        {product.barcode &&
+                                            product.barcode !== product.sku
+                                            ? ` | Barcode: ${product.barcode}`
+                                            : ""}
+                                    </Typography>
+
+                                    <Box sx={{
+                                        display: "flex",
+                                        gap: 0.75,
+                                        flexWrap: "wrap",
+                                        mt: 0.5
+                                    }}>
+                                        {branches.map(b => (
+                                            <Chip
+                                                key={b.id}
+                                                size="small"
+                                                label={`${b.code || b.name}: ${getProductBranchStock(product, b.id)}`}
+                                                sx={{
+                                                    bgcolor: "#e0e7ff",
+                                                    color: "#3730a3",
+                                                    fontWeight: 600
+                                                }}
+                                            />
+                                        ))}
+                                    </Box>
+                                </Box>
+                            );
+                        }}
+                        ListboxProps={{
+                            style: { maxHeight: 320 }
+                        }}
+                        noOptionsText="No matching products found"
+                        loadingText="Refreshing products..."
+                        renderInput={params => (
+                            <TextField
+                                {...params}
+                                autoFocus
+                                label="Search or Scan Product"
+                                placeholder="Name, code or barcode..."
+                                helperText="Type to search or scan a barcode and press Enter."
+                            />
+                        )}
+                        sx={{ mb: 2.5 }}
+                    />
 
                     {quickTransferProductId && (
                         <Box sx={{ p: 2, borderRadius: 2, bgcolor: "#f8fafc", border: "1px solid #e2e8f0", mb: 2 }}>
@@ -2268,7 +2513,9 @@ ${Array(Math.max(1, printQty)).fill(sticker).join("\n")}
                     <Button
                         variant="contained"
                         color="success"
-                        disabled={!quickTransferProductId}
+                        disabled={
+                            !quickTransferProductId || quickTransferLoading
+                        }
                         onClick={() => {
                             const p = products.find(item => String(item.id) === String(quickTransferProductId));
                             if (p) {
@@ -2340,7 +2587,7 @@ ${Array(Math.max(1, printQty)).fill(sticker).join("\n")}
                         )}
 
                         <Typography sx={{ fontSize: 13, fontWeight: 700, fontFamily: "Arial, sans-serif", color: "#000" }}>
-                            Rs. {parseFloat(printProduct?.unitPrice || 0).toLocaleString()}
+                            Rs. {formatMoney(parseFloat(printProduct?.unitPrice || 0))}
                         </Typography>
                     </Box>
 

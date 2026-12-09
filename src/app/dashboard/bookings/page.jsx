@@ -1,3 +1,4 @@
+import { attachBookingHistorySummary } from "@/lib/bookingHistorySummary";
 import prisma from "@/lib/prisma";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -44,13 +45,14 @@ async function getBookings(branchId = null) {
                         id: true,
                         code: true,
                         name: true,
+                        fatherName: true,
                         phone: true,
                         email: true,
                         address: true,
                         balance: true,
                         measurementNo: true,
                         measurements: {
-                            orderBy: { takenAt: "desc" },
+                            orderBy: [{ takenAt: "desc" }, { id: "desc" }],
                             take: 1
                         }
                     }
@@ -69,7 +71,16 @@ async function getBookings(branchId = null) {
                     }
                 },
                 billingCustomer: {
-                    select: { id: true, code: true, name: true, phone: true, address: true, balance: true }
+                    select: {
+                        id: true,
+                        code: true,
+                        name: true,
+                        fatherName: true,
+                        phone: true,
+                        address: true,
+                        measurementNo: true,
+                        balance: true
+                    }
                 },
                 items: {
                     include: {
@@ -91,7 +102,9 @@ async function getBookings(branchId = null) {
             },
             orderBy: { bookingDate: "desc" },
         });
-        return JSON.parse(JSON.stringify(bookings));
+        return JSON.parse(JSON.stringify(
+            await attachBookingHistorySummary(prisma, bookings)
+        ));
     } catch (error) {
         console.error("Database error fetching bookings:", error);
         return [];
@@ -112,7 +125,7 @@ async function getCustomers(branchId = null) {
                 measurementNo: true,
                 balance: true,
                 measurements: {
-                    orderBy: { takenAt: "desc" },
+                    orderBy: [{ takenAt: "desc" }, { id: "desc" }],
                     take: 1
                 }
             }

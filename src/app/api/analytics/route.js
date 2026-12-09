@@ -39,14 +39,12 @@ export async function GET(req) {
             where.branchId = parseInt(branchId);
         }
 
-        // Ignore cancelled stitching bookings in analytics
-        where.NOT = {
-            bookingType: "STITCHING",
-            status: "CANCELLED",
-        };
+        // Include confirmed bookings for linked return reconciliation
+        where.isConfirmed = true;
+
 
         // --- Bookings with full relations including stitching options and branch ---
-        const bookings = await prisma.booking.findMany({
+        let bookings = await prisma.booking.findMany({
             where,
             include: {
                 branch: { select: { id: true, name: true, code: true } },
@@ -92,13 +90,29 @@ export async function GET(req) {
 
         // --- Sale Returns between dates ---
         const returnWhere = {};
+
+        if (branchId && branchId !== "ALL") {
+            returnWhere.branchId = parseInt(branchId);
+        }
         if (fromDate || toDate) {
             returnWhere.returnDate = {};
             if (fromDate) returnWhere.returnDate.gte = fromDate;
             if (toDate) returnWhere.returnDate.lte = toDate;
         }
         const saleReturns = await prisma.sale_return.findMany({
-            where: returnWhere,
+            where: {
+                OR: [
+                    {
+                        bookingId: {
+                            in: bookings.map(b => b.id)
+                        }
+                    },
+                    {
+                        ...returnWhere,
+                        bookingId: null
+                    }
+                ]
+            },
             include: {
                 items: {
                     include: {
@@ -107,14 +121,41 @@ export async function GET(req) {
                 }
             }
         });
-        const totalSaleReturns = saleReturns.reduce((s, r) => s + (parseFloat(r.totalAmount) || 0), 0);
+        const linkedReturnBookingIds = new Set(
+            saleReturns
+                .filter(r => r.bookingId != null)
+                .map(r => r.bookingId)
+        );
+
+        bookings = bookings.filter(b =>
+            !["CANCELLED", "RETURNED"].includes(b.status) ||
+            linkedReturnBookingIds.has(b.id)
+        );
+
+        const returnValue = (returns, stitching) =>
+            returns.reduce((sum, r) =>
+                sum + r.items
+                    .filter(item =>
+                        stitching
+                            ? item.productId == null
+                            : item.productId != null
+                    )
+                    .reduce((total, item) =>
+                        total + Number(item.totalPrice || 0), 0
+                    ), 0
+            );
+
+        const totalSaleReturns = returnValue(saleReturns, false);
+        const totalStitchingReturns = returnValue(saleReturns, true);
 
         // Calculate the cost price of returned items
         let totalReturnedCostPrice = 0;
         for (const r of saleReturns) {
             for (const item of r.items) {
                 const qty = parseFloat(item.quantity) || 0;
-                const cost = parseFloat(item.product?.costPrice) || 0;
+                const cost = parseFloat(
+                    item.costPrice ?? item.product?.costPrice ?? 0
+                ) || 0;
                 totalReturnedCostPrice += qty * cost;
             }
         }
@@ -191,7 +232,9 @@ export async function GET(req) {
 
                 if (!item.productId) {
                     // ── Stitching item ──
-                    suitCount += qty;
+                    suitCount += Math.max(
+                        0, qty - Number(item.returnedQuantity || 0)
+                    );
                     stitchingRevenue += itemTotal;
 
                     // Gross stitching amount is itemTotal + itemDiscount
@@ -201,8 +244,8 @@ export async function GET(req) {
                     if (item.selectedOptions && item.selectedOptions.length > 0) {
                         for (const opt of item.selectedOptions) {
                             if (opt.stitchingOption) {
-                                totalActualStitchingCost += (parseFloat(opt.stitchingOption.stitching_cost) || 0) * qty;
-                                totalActualMaterialCost += (parseFloat(opt.stitchingOption.material_cost) || 0) * qty;
+                                totalActualStitchingCost += (parseFloat(opt.stitchingOption.stitching_cost) || 0) * Math.max(0, qty - Number(item.returnedQuantity || 0));
+                                totalActualMaterialCost += (parseFloat(opt.stitchingOption.material_cost) || 0) * Math.max(0, qty - Number(item.returnedQuantity || 0));
                             }
                         }
                     }
@@ -216,7 +259,8 @@ export async function GET(req) {
             }
 
             // Tailor breakdown
-            if (b.tailor) {
+            if (b.tailor &&
+                !["CANCELLED", "RETURNED"].includes(b.status)) {
                 if (!tailorMap[b.tailorId]) {
                     tailorMap[b.tailorId] = { id: b.tailorId, name: b.tailor.name, amount: 0, count: 0 };
                 }
@@ -225,7 +269,8 @@ export async function GET(req) {
             }
 
             // Cutter breakdown
-            if (b.cutter) {
+            if (b.cutter &&
+                !["CANCELLED", "RETURNED"].includes(b.status)) {
                 if (!cutterMap[b.cutterId]) {
                     cutterMap[b.cutterId] = { id: b.cutterId, name: b.cutter.name, amount: 0, count: 0 };
                 }
@@ -235,10 +280,15 @@ export async function GET(req) {
         }
 
         // ── Stitching Profit = total stitching amount - total stitching discount amount - total material cost - total stitching cost ──
-        const stitchingProfit = totalStitchingAmount - totalStitchingDiscountAmount - totalActualMaterialCost - totalActualStitchingCost;
+        const stitchingProfit = totalStitchingAmount -
+            totalStitchingDiscountAmount -
+            totalStitchingReturns -
+            totalActualMaterialCost -
+            totalActualStitchingCost;
 
         // Deduct cost price of returned items from total cost price of products
-        const totalClothCostPriceNet = Math.max(0, totalClothCostPrice - totalReturnedCostPrice);
+        const totalClothCostPriceNet =
+            totalClothCostPrice - totalReturnedCostPrice;
 
         // ── Cloth Profit = total unitPrice - total discount - (total costPrice (net) + total expenses + total sale returns) ──
         const clothProfit = totalClothUnitPrice - totalClothDiscountAmount - (totalClothCostPriceNet + totalExpenses + totalSaleReturns);
@@ -288,13 +338,15 @@ export async function GET(req) {
                     const itemDiscount = parseFloat(item.discount) || 0;
 
                     if (!item.productId) {
-                        brSuitCount += qty;
+                        brSuitCount += Math.max(
+                            0, qty - Number(item.returnedQuantity || 0)
+                        );
                         brStitchingAmount += itemTotal + itemDiscount;
                         brStitchingDiscount += itemDiscount;
                         for (const opt of (item.selectedOptions || [])) {
                             if (opt.stitchingOption) {
-                                brActualStitchingCost += (parseFloat(opt.stitchingOption.stitching_cost) || 0) * qty;
-                                brActualMaterialCost += (parseFloat(opt.stitchingOption.material_cost) || 0) * qty;
+                                brActualStitchingCost += (parseFloat(opt.stitchingOption.stitching_cost) || 0) * Math.max(0, qty - Number(item.returnedQuantity || 0));
+                                brActualMaterialCost += (parseFloat(opt.stitchingOption.material_cost) || 0) * Math.max(0, qty - Number(item.returnedQuantity || 0));
                             }
                         }
                     } else {
@@ -307,21 +359,50 @@ export async function GET(req) {
 
             const brExpensesTotal = brExpenses.reduce((sum, e) => sum + (parseFloat(e.amount) || 0), 0);
             const brStitchingProfit = brStitchingAmount - brStitchingDiscount - brActualMaterialCost - brActualStitchingCost;
-            const brClothProfit = brClothUnitPrice - brClothDiscount - (brClothCostPrice + brExpensesTotal);
-            const brNetProfit = brStitchingProfit + brClothProfit;
+            const brReturns = saleReturns.filter(
+                r => r.branchId === br.id ||
+                    (!r.branchId && br.id === 1)
+            );
+
+            const brReturnValue = returnValue(brReturns, false);
+            const brStitchingReturns = returnValue(brReturns, true);
+
+            const brReturnedCost = brReturns.reduce(
+                (sum, r) => sum + r.items.reduce(
+                    (itemSum, item) => itemSum +
+                        Number(item.quantity || 0) *
+                        Number(item.costPrice ?? item.product?.costPrice ?? 0),
+                    0
+                ),
+                0
+            );
+
+            const brClothProfit =
+                brClothUnitPrice -
+                brClothDiscount -
+                brClothCostPrice +
+                brReturnedCost -
+                brExpensesTotal -
+                brReturnValue;
+            const brNetProfit = brStitchingProfit -
+                brStitchingReturns + brClothProfit;
 
             return {
                 branchId: br.id,
                 name: br.name,
                 code: br.code,
-                bookingCount: brBookings.length,
+                bookingCount: brBookings.filter(
+                    b => !["CANCELLED", "RETURNED"].includes(b.status)
+                ).length,
                 totalBookingAmount: brBookingAmount,
                 totalReceived: brReceived,
                 totalPending: brPending,
                 suitCount: brSuitCount,
-                stitchingProfit: brStitchingProfit,
+                stitchingProfit: brStitchingProfit - brStitchingReturns,
                 clothProfit: brClothProfit,
                 expenses: brExpensesTotal,
+                saleReturns: brReturnValue,
+                returnedCost: brReturnedCost,
                 netProfit: brNetProfit,
             };
         });
@@ -338,10 +419,12 @@ export async function GET(req) {
                 totalProfit,
                 totalPayable,
                 totalReceivables,
-                bookingCount: bookings.length,
+                bookingCount: bookings.filter(
+                    b => !["CANCELLED", "RETURNED"].includes(b.status)
+                ).length,
                 suitCount,
-                stitchingRevenue,
-                productRevenue,
+                stitchingRevenue: stitchingRevenue - totalStitchingReturns,
+                productRevenue: productRevenue - totalSaleReturns,
                 // Stitching profit breakdown
                 totalStitchingCostCharged: totalStitchingAmount,
                 totalStitchingDiscountAmount,
@@ -354,6 +437,7 @@ export async function GET(req) {
                 totalClothDiscountAmount,
                 totalExpenses,
                 totalSaleReturns,
+                totalStitchingReturns,
                 clothProfit,
                 // Overall shop profit
                 overallShopProfit,

@@ -1,3 +1,8 @@
+import { formatMoney } from "@/lib/formatMoney.mjs";
+import { checkPermission } from "@/lib/permissions";
+import { redirect } from "next/navigation";
+import { pakistanDateString, pakistanDateRange } from "@/lib/pakistanDates";
+import { buildRosterBranchSummary } from "@/lib/rosterBranchSummary";
 import { Suspense } from "react";
 import prisma from "@/lib/prisma";
 import { getServerSession } from "next-auth";
@@ -16,12 +21,14 @@ export const metadata = {
 
 export default async function ReceivingTransactionsPage() {
     const session = await getServerSession(authOptions);
+
+    if (!session?.user ||
+        (!checkPermission(session, "receiving-transactions", "view") &&
+         !checkPermission(session, "ledger", "view"))) {
+        redirect("/dashboard");
+    }
     const bid = getScopedBranchId(session);
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, "0");
-    const day = String(now.getDate()).padStart(2, "0");
-    const todayStr = `${year}-${month}-${day}`;
+    const todayStr = pakistanDateString();
 
     let initialData = {
         transactions: [],
@@ -38,6 +45,8 @@ export default async function ReceivingTransactionsPage() {
             ledger: { amount: 0, count: 0 },
             cash: { amount: 0, count: 0 },
             bank: { amount: 0, count: 0 },
+            unclassified: { amount: 0, count: 0 },
+            unclassifiedReceiving: { amount: 0, count: 0 },
             returns: { amount: 0, count: 0 }
         }
     };
@@ -49,10 +58,7 @@ export default async function ReceivingTransactionsPage() {
             customer: {
                 name: { not: "Cash Account" }
             },
-            receivingDate: {
-                gte: new Date(`${todayStr}T00:00:00.000Z`),
-                lte: new Date(`${todayStr}T23:59:59.999Z`)
-            }
+            receivingDate: pakistanDateRange(todayStr, todayStr)
         };
 
         const { summary, bookingAllocationMap } = await calculateReceivingSummary(prisma, baseWhere);
@@ -65,6 +71,7 @@ export default async function ReceivingTransactionsPage() {
                     customer: true,
                     bank: true,
                     branch: true,
+                    voidRecord: true,
                     booking: {
                         select: {
                             id: true,
@@ -92,6 +99,13 @@ export default async function ReceivingTransactionsPage() {
             })
         ]);
 
+        const {
+            allocationMap: branchAllocationMap,
+            interbranchSummary
+        } = await buildRosterBranchSummary(
+            prisma, receivings, bid
+        );
+
         const mappedReceivings = receivings.map(rec => {
             const isBooking = !!rec.bookingId;
             const source = rec.source || (isBooking ? "Advance" : "Ledger");
@@ -104,18 +118,9 @@ export default async function ReceivingTransactionsPage() {
                 if (match) bookingNum = match[1];
             }
 
-            let accountOver = "";
-            if (rec.customer?.phone && rec.customer.phone.trim().length >= 4) {
-                const cleanPhone = rec.customer.phone.trim();
-                accountOver = `over ${cleanPhone.slice(-4)}`;
-            } else if (rec.customer?.code) {
-                const cleanCode = rec.customer.code.replace(/^CUST-/i, "");
-                accountOver = `over ${cleanCode}`;
-            } else if (rec.customer?.id) {
-                accountOver = `over ${rec.customer.id}`;
-            } else {
-                accountOver = "over --";
-            }
+            const fatherName = rec.customer?.fatherName || "";
+            const measurementNo = rec.customer?.measurementNo || "";
+            const accountOver = [fatherName ? `S/O ${fatherName}` : "", `M# ${measurementNo || "—"}`].filter(Boolean).join(" · ");
 
             const rawPending = rec.booking?.remainingAmount !== undefined && rec.booking?.remainingAmount !== null
                 ? parseFloat(rec.booking.remainingAmount.toString())
@@ -138,17 +143,20 @@ export default async function ReceivingTransactionsPage() {
                 ? rec.description.trim()
                 : (isBooking ? `Payment received for ${sourceRef}` : "Payment received through Ledger");
 
-            let paymentMethod = isTransfer ? "Transfer" : "Cash";
-            if (rec.paymentMode === "BANK" || (rec.bank && rec.bank.name)) {
-                paymentMethod = rec.bank ? `Bank (${rec.bank.name})` : "Bank Account";
-            } else if (rec.description && /bank/i.test(rec.description)) {
-                paymentMethod = "Bank Account";
-            }
+            const paymentMethod = isTransfer
+                ? "Transfer"
+                : rec.paymentMode === "BANK"
+                    ? (rec.bank ? `Bank (${rec.bank.name})` : "Bank Account")
+                    : rec.paymentMode === "CASH"
+                        ? "Cash"
+                        : "Unidentified";
 
             // Exact timestamp when transaction occurred in Pakistan Standard Time (Asia/Karachi)
             const exactDate = rec.createdAt || rec.receivingDate || new Date();
             const d = new Date(exactDate);
-            const formattedDate = d.toLocaleDateString("en-GB", {
+            const formattedDate = new Date(
+                rec.receivingDate || exactDate
+            ).toLocaleDateString("en-GB", {
                 timeZone: "Asia/Karachi",
                 day: "2-digit",
                 month: "2-digit",
@@ -170,30 +178,47 @@ export default async function ReceivingTransactionsPage() {
             return {
                 id: rec.id,
                 isReturn: false,
+                isVoided: Boolean(rec.voidedAt),
+                voidedAt: rec.voidedAt,
+                voidType: rec.voidRecord?.voidType || null,
+                voidReason: rec.voidRecord?.reason || null,
+                voidedById: rec.voidRecord?.voidedById || null,
+                originalAmount: amountNum,
+                effectiveAmount: rec.voidedAt ? 0 : amountNum,
                 receiptNo: simpleId,
                 rawReceiptNo: rawReceipt,
                 rawDate: d.toISOString(),
                 formattedDate,
                 formattedTime,
+                enteredAt: d.toISOString(),
                 source,
                 receivingType,
                 sourceRef,
                 accountName: rec.customer?.name || "Customer",
                 accountOver,
+                fatherName,
+                measurementNo,
                 address: rec.customer?.address || "",
                 description: actualDescription,
                 rawDescription: rec.description || "",
                 paymentMethod,
                 amount: amountNum,
-                amountDisplay: `${amountNum.toLocaleString()} PKR`,
-                productAmount: alloc.productAmount,
-                stitchingAmount: alloc.stitchingAmount,
-                ledgerAmount: alloc.ledgerAmount,
+                amountDisplay: `${formatMoney(amountNum)} PKR`,
+                productAmount: rec.voidedAt ? 0 : alloc.productAmount,
+                stitchingAmount: rec.voidedAt ? 0 : alloc.stitchingAmount,
+                ledgerAmount: rec.voidedAt ? 0 : alloc.ledgerAmount,
+                unclassifiedReceivingAmount: rec.voidedAt
+                    ? 0
+                    : (alloc.unclassifiedReceivingAmount || 0),
                 pendingBalance,
                 bookingId: rec.bookingId,
                 bookingNumber: bookingNum || null,
                 customerId: rec.customerId,
                 receivingId: rec.id,
+                classificationVersion: rec.classificationVersion,
+                branchId: rec.branchId,
+                receivingBranchId: rec.branchId,
+                branchAllocations: branchAllocationMap.get(rec.id) || [],
                 branch: rec.branch ? { id: rec.branch.id, name: rec.branch.name, code: rec.branch.code } : null
             };
         });
@@ -214,6 +239,7 @@ export default async function ReceivingTransactionsPage() {
             dateFrom: todayStr,
             dateTo: todayStr,
             datePreset: "TODAY",
+            interbranchSummary,
             summary
         };
     } catch (error) {
@@ -232,7 +258,7 @@ export default async function ReceivingTransactionsPage() {
                 <CircularProgress />
             </Box>
         }>
-            <ReceivingTransactionsClient initialData={initialData} branches={branches} />
+            <ReceivingTransactionsClient initialData={initialData} branches={filterBranches(session, branches)} />
         </Suspense>
     );
 }

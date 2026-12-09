@@ -19,6 +19,7 @@ export default async function SaleListPage() {
     const [bookings, allBranches] = await Promise.all([
         prisma.booking.findMany({
             where: {
+                isConfirmed: true,
                 items: { some: { productId: { not: null } } },
                 ...(bid !== null ? { branchId: bid } : {})
             },

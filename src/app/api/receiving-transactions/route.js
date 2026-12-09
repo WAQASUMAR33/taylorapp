@@ -1,3 +1,8 @@
+import { phoneSearchConditions } from "@/lib/customerPhoneSearch.mjs";
+
+import { checkPermission } from "@/lib/permissions";
+import { pakistanDateRange } from "@/lib/pakistanDates";
+import { buildRosterBranchSummary } from "@/lib/rosterBranchSummary";
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getServerSession } from "next-auth";
@@ -7,6 +12,21 @@ import { calculateReceivingSummary, buildSaleReturnWhere, mapSaleReturnToTransac
 
 export async function GET(req) {
     try {
+        const session = await getServerSession(authOptions);
+
+        if (!session?.user) {
+            return NextResponse.json(
+                { error: "Unauthorized" }, { status: 401 }
+            );
+        }
+
+        if (!checkPermission(session, "receiving-transactions", "view") &&
+            !checkPermission(session, "ledger", "view")) {
+            return NextResponse.json(
+                { error: "Forbidden" }, { status: 403 }
+            );
+        }
+
         const { searchParams } = new URL(req.url);
         const page = parseInt(searchParams.get("page") || "1", 10);
         const limit = parseInt(searchParams.get("limit") || "12", 10);
@@ -16,7 +36,7 @@ export async function GET(req) {
         const dateTo = searchParams.get("dateTo") || "";
         const sortBy = searchParams.get("sortBy") || "date";
         const sortOrder = searchParams.get("sortOrder") === "asc" ? "asc" : "desc";
-        const branchIdParam = scopeBranchParam(await getServerSession(authOptions), searchParams.get("branchId"));
+        const branchIdParam = scopeBranchParam(session, searchParams.get("branchId"));
 
         const skip = Math.max(0, (page - 1) * limit);
 
@@ -34,16 +54,14 @@ export async function GET(req) {
             }
         }
 
-        // Date range filter
+        // Pakistan business date range
         if (dateFrom || dateTo) {
-            baseWhere.receivingDate = {};
-            if (dateFrom) {
-                const fStr = dateFrom.includes("T") ? dateFrom : `${dateFrom}T00:00:00.000Z`;
-                baseWhere.receivingDate.gte = new Date(fStr);
-            }
-            if (dateTo) {
-                const tStr = dateTo.includes("T") ? dateTo : `${dateTo}T23:59:59.999Z`;
-                baseWhere.receivingDate.lte = new Date(tStr);
+            try {
+                baseWhere.receivingDate = pakistanDateRange(dateFrom, dateTo);
+            } catch {
+                return NextResponse.json(
+                    { error: "Invalid date range" }, { status: 400 }
+                );
             }
         }
 
@@ -56,9 +74,10 @@ export async function GET(req) {
                     customer: {
                         OR: [
                             { name: { contains: search } },
-                            { phone: { contains: search } },
+                            ...phoneSearchConditions(search),
                             { code: { contains: search } },
                             { fatherName: { contains: search } },
+                            { measurementNo: { contains: search } },
                             { address: { contains: search } }
                         ]
                     }
@@ -107,10 +126,29 @@ export async function GET(req) {
                 }
             }
             where.id = { in: stitchRecIds };
-        } else if (source === "LEDGER") {
-            where.OR = [
-                { source: "Ledger" },
-                { bookingId: null }
+        } else if (
+            source === "UNCLASSIFIED" || source === "LEDGER"
+        ) {
+            const ids = [];
+
+            for (const [id, alloc] of bookingAllocationMap) {
+                if (alloc.unclassifiedReceivingAmount > 0) {
+                    ids.push(id);
+                }
+            }
+
+            where.AND = [
+                ...(where.AND || []),
+                { voidedAt: null },
+                {
+                    OR: [
+                        { id: { in: ids } },
+                        {
+                            classificationVersion: null,
+                            bookingId: null
+                        }
+                    ]
+                }
             ];
         } else if (source === "ADVANCE") {
             where.source = "Advance";
@@ -133,6 +171,7 @@ export async function GET(req) {
                     customer: true,
                     bank: true,
                     branch: true,
+                    voidRecord: true,
                     booking: {
                         select: {
                             id: true,
@@ -162,6 +201,15 @@ export async function GET(req) {
                 : Promise.resolve([])
         ]);
 
+        const {
+            allocationMap: branchAllocationMap,
+            interbranchSummary
+        } = await buildRosterBranchSummary(
+            prisma,
+            receivings,
+            baseWhere.branchId
+        );
+
         const mappedReceivings = receivings.map(rec => {
             const isBooking = !!rec.bookingId;
             const recSource = rec.source || (isBooking ? "Advance" : "Ledger");
@@ -174,18 +222,9 @@ export async function GET(req) {
                 if (match) bookingNum = match[1];
             }
 
-            let accountOver = "";
-            if (rec.customer?.phone && rec.customer.phone.trim().length >= 4) {
-                const cleanPhone = rec.customer.phone.trim();
-                accountOver = `over ${cleanPhone.slice(-4)}`;
-            } else if (rec.customer?.code) {
-                const cleanCode = rec.customer.code.replace(/^CUST-/i, "");
-                accountOver = `over ${cleanCode}`;
-            } else if (rec.customer?.id) {
-                accountOver = `over ${rec.customer.id}`;
-            } else {
-                accountOver = "over --";
-            }
+            const fatherName = rec.customer?.fatherName || "";
+            const measurementNo = rec.customer?.measurementNo || "";
+            const accountOver = [fatherName ? `S/O ${fatherName}` : "", `M# ${measurementNo || "—"}`].filter(Boolean).join(" · ");
 
             const rawPending = rec.booking?.remainingAmount !== undefined && rec.booking?.remainingAmount !== null
                 ? parseFloat(rec.booking.remainingAmount.toString())
@@ -208,17 +247,20 @@ export async function GET(req) {
                 ? rec.description.trim()
                 : (isBooking ? `Payment received for ${sourceRef}` : "Payment received through Ledger");
 
-            let paymentMethod = isTransfer ? "Transfer" : "Cash";
-            if (rec.paymentMode === "BANK" || (rec.bank && rec.bank.name)) {
-                paymentMethod = rec.bank ? `Bank (${rec.bank.name})` : "Bank Account";
-            } else if (rec.description && /bank/i.test(rec.description)) {
-                paymentMethod = "Bank Account";
-            }
+            const paymentMethod = isTransfer
+                ? "Transfer"
+                : rec.paymentMode === "BANK"
+                    ? (rec.bank ? `Bank (${rec.bank.name})` : "Bank Account")
+                    : rec.paymentMode === "CASH"
+                        ? "Cash"
+                        : "Unidentified";
 
             // Exact timestamp when transaction occurred in Pakistan Standard Time (Asia/Karachi)
             const exactDate = rec.createdAt || rec.receivingDate || new Date();
             const d = new Date(exactDate);
-            const formattedDate = d.toLocaleDateString("en-GB", {
+            const formattedDate = new Date(
+                rec.receivingDate || exactDate
+            ).toLocaleDateString("en-GB", {
                 timeZone: "Asia/Karachi",
                 day: "2-digit",
                 month: "2-digit",
@@ -240,30 +282,47 @@ export async function GET(req) {
             return {
                 id: rec.id,
                 isReturn: false,
+                isVoided: Boolean(rec.voidedAt),
+                voidedAt: rec.voidedAt,
+                voidType: rec.voidRecord?.voidType || null,
+                voidReason: rec.voidRecord?.reason || null,
+                voidedById: rec.voidRecord?.voidedById || null,
+                originalAmount: amountNum,
+                effectiveAmount: rec.voidedAt ? 0 : amountNum,
                 receiptNo: simpleId,
                 rawReceiptNo: rawReceipt,
                 rawDate: d.toISOString(),
                 formattedDate,
                 formattedTime,
+                enteredAt: d.toISOString(),
                 source: recSource,
                 receivingType,
                 sourceRef,
                 accountName: rec.customer?.name || "Customer",
                 accountOver,
+                fatherName,
+                measurementNo,
                 address: rec.customer?.address || "",
                 description: actualDescription,
                 rawDescription: rec.description || "",
                 paymentMethod,
                 amount: amountNum,
                 amountDisplay: `${amountNum.toLocaleString()} PKR`,
-                productAmount: alloc.productAmount,
-                stitchingAmount: alloc.stitchingAmount,
-                ledgerAmount: alloc.ledgerAmount,
+                productAmount: rec.voidedAt ? 0 : alloc.productAmount,
+                stitchingAmount: rec.voidedAt ? 0 : alloc.stitchingAmount,
+                ledgerAmount: rec.voidedAt ? 0 : alloc.ledgerAmount,
+                unclassifiedReceivingAmount: rec.voidedAt
+                    ? 0
+                    : (alloc.unclassifiedReceivingAmount || 0),
                 pendingBalance,
                 bookingId: rec.bookingId,
                 bookingNumber: bookingNum || null,
                 customerId: rec.customerId,
                 receivingId: rec.id,
+                classificationVersion: rec.classificationVersion,
+                branchId: rec.branchId,
+                receivingBranchId: rec.branchId,
+                branchAllocations: branchAllocationMap.get(rec.id) || [],
                 branch: rec.branch ? { id: rec.branch.id, name: rec.branch.name, code: rec.branch.code } : null
             };
         });
@@ -297,6 +356,7 @@ export async function GET(req) {
             limit,
             totalPages,
             totalReceivedSum: summary.total.amount,
+            interbranchSummary,
             summary
         });
     } catch (error) {

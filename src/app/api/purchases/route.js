@@ -43,13 +43,13 @@ export async function POST(req) {
                 }
             });
 
-            // 2. Update stock and movements in parallel
-            await Promise.all(items.map(async (item) => {
+            // 2. Update stock and movements sequentially
+            for (const item of items) {
                 const pId = parseInt(item.productId);
                 const qty = parseFloat(item.quantity) || 1;
                 const uCost = parseFloat(item.unitCost) || 0;
 
-                await tx.product.update({
+                const updatedStock = await tx.product.update({
                     where: { id: pId },
                     data: {
                         quantity: { increment: qty },
@@ -63,10 +63,13 @@ export async function POST(req) {
                         type: 'IN',
                         quantity: qty,
                         unitCost: uCost,
+                        movementReason: "PURCHASE",
+                        previousQuantity: updatedStock.quantity.minus(qty),
+                        remainingQuantity: updatedStock.quantity,
                         notes: `Purchase Invoice: ${invoiceNumber}`
                     }
                 });
-            }));
+            }
 
             // 3. LEDGER GENERATION
             if (supplierId) {

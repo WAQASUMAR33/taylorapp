@@ -1,6 +1,15 @@
+import { saveDirectReceivingClassification } from "@/lib/saveDirectReceivingClassification";
+import { attachBookingHistorySummary } from "@/lib/bookingHistorySummary";
+import { protectReturnedBooking } from "@/lib/protectReturnedBooking";
+import { phoneSearchConditions } from "@/lib/customerPhoneSearch.mjs";
+
+import { enforceDrWarning, drWarningResponse } from "@/lib/checkDrBalance";
+import { adjustCustomerBranchBalance } from "@/lib/customerBranchAccounting";
+import { recordBranchPaymentAllocation } from "@/lib/branchPaymentAllocation";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { checkPermission } from "@/lib/permissions";
 import prisma from "@/lib/prisma";
 import { scopeBranchParam } from "@/lib/branchScope";
 import { getNextCustomerId } from "@/lib/customerHelper";
@@ -201,19 +210,31 @@ const STAFF_INCLUDE = {
     staff: { include: { customer: { select: { id: true, name: true, accountCategory: { select: { name: true } } } } } }
 };
 const TAILOR_CUTTER_SELECT = { select: { id: true, name: true, accountCategory: { select: { name: true } } } };
-const BILLING_SELECT = { select: { id: true, code: true, name: true, phone: true, address: true, balance: true } };
+const BILLING_SELECT = {
+    select: {
+        id: true,
+        code: true,
+        name: true,
+        fatherName: true,
+        phone: true,
+        address: true,
+        measurementNo: true,
+        balance: true
+    }
+};
 const CUSTOMER_SELECT = {
     select: {
         id: true,
         code: true,
         name: true,
+        fatherName: true,
         phone: true,
         email: true,
         address: true,
         balance: true,
         measurementNo: true,
         measurements: {
-            orderBy: { takenAt: "desc" },
+            orderBy: [{ takenAt: "desc" }, { id: "desc" }],
             take: 1
         }
     }
@@ -336,12 +357,22 @@ export async function GET(req) {
 
         if (search && search.trim()) {
             const q = search.trim();
+            const customerConditions = [
+                { name: { contains: q } },
+                { fatherName: { contains: q } },
+                ...phoneSearchConditions(q),
+                { address: { contains: q } },
+                { measurementNo: { contains: q } }
+            ];
+
             where.OR = [
                 { bookingNumber: { contains: q } },
-                { customer: { name: { contains: q } } },
-                { customer: { phone: { contains: q } } },
-                { customer: { address: { contains: q } } },
-                { customer: { measurementNo: { contains: q } } },
+                ...customerConditions.map(condition => ({
+                    customer: condition
+                })),
+                ...customerConditions.map(condition => ({
+                    billingCustomer: condition
+                }))
             ];
         }
 
@@ -376,7 +407,9 @@ export async function GET(req) {
             orderBy: { bookingDate: "desc" }
         });
 
-        return NextResponse.json(bookings);
+        return NextResponse.json(
+            await attachBookingHistorySummary(prisma, bookings)
+        );
     } catch (error) {
         console.error("Failed to fetch bookings:", error);
         return NextResponse.json(
@@ -387,16 +420,62 @@ export async function GET(req) {
 }
 
 // POST - Create a new booking
+
+function validateBookingItemTotals(items, totalAmount) {
+    const toCents = value => {
+        if (value == null || value === "" ||
+            !["number", "string"].includes(typeof value)) {
+            throw new Error("Invalid booking financial amount.");
+        }
+
+        const n = Number(value);
+
+        if (!Number.isFinite(n) || n < 0 ||
+            !Number.isSafeInteger(Math.round(n * 100)) ||
+            Math.abs(n * 100 - Math.round(n * 100)) > 0.00001) {
+            throw new Error("Invalid booking financial amount.");
+        }
+
+        return Math.round(n * 100);
+    };
+
+    let verifiedTotal = 0;
+
+    for (const item of items) {
+        const quantity = Number(item.quantity);
+
+        if (!Number.isFinite(quantity) || quantity <= 0) {
+            throw new Error("Invalid booking item quantity.");
+        }
+
+        const gross = Math.round(
+            toCents(item.unitPrice) * quantity
+        );
+
+        const discount = toCents(item.discount ?? 0);
+        const net = toCents(item.totalPrice);
+
+        if (discount > gross || net !== gross - discount) {
+            throw new Error(
+                "Invalid item total. Price reductions must use the discount field."
+            );
+        }
+
+        verifiedTotal += net;
+    }
+
+    if (verifiedTotal !== toCents(totalAmount)) {
+        throw new Error("Booking total does not match verified item totals.");
+    }
+}
+
 export async function POST(req) {
     try {
         const session = await getServerSession(authOptions);
-        const userRole = String(session?.user?.role || "").trim().toUpperCase();
-        if (userRole === "CASHIER") {
-            return NextResponse.json(
-                { error: "Cashiers are not permitted to create bookings. Only Staff and Admin can create bookings." },
-                { status: 403 }
-            );
+        if (!session?.user?.id) {
+            return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
         }
+        const userRole = String(session?.user?.role || "").trim().toUpperCase();
         const body = await req.json();
         const {
             customerId,
@@ -412,7 +491,6 @@ export async function POST(req) {
             cutterIds,   // array of employee IDs for cutters
             totalAmount,
             advanceAmount,
-            remainingAmount,
             notes,
             items,
             // Payment method fields
@@ -434,11 +512,39 @@ export async function POST(req) {
             confirmNow = false
         } = body;
 
-        const resolvedBranchId = (session?.user?.role !== "ADMIN" && session?.user?.branchId)
-            ? parseInt(session.user.branchId)
-            : (reqBranchId && !isNaN(parseInt(reqBranchId)) && parseInt(reqBranchId) > 0)
-            ? parseInt(reqBranchId)
-            : (session?.user?.branchId ? parseInt(session.user.branchId) : 1);
+        const isBookingAdmin = userRole === "ADMIN" ||
+            Boolean(session?.user?.isAdmin);
+
+        const resolvedBranchId = isBookingAdmin
+            ? Number(reqBranchId)
+            : Number(session.user.branchId);
+
+        if (!Number.isInteger(resolvedBranchId) || resolvedBranchId <= 0) {
+            return NextResponse.json(
+                { error: "A valid booking branch must be selected." },
+                { status: 400 }
+            );
+        }
+
+        if (!isBookingAdmin && reqBranchId != null &&
+            Number(reqBranchId) !== resolvedBranchId) {
+            return NextResponse.json(
+                { error: "You can only create bookings for your assigned branch." },
+                { status: 403 }
+            );
+        }
+
+        const validBookingBranch = await prisma.branch.findUnique({
+            where: { id: resolvedBranchId },
+            select: { id: true, isActive: true }
+        });
+
+        if (!validBookingBranch || !validBookingBranch.isActive) {
+            return NextResponse.json(
+                { error: "Selected booking branch does not exist." },
+                { status: 400 }
+            );
+        }
         const resolvedPaymentMethod = paymentMethod || 'CASH';
         const resolvedBankId = bankId ? parseInt(bankId) : null;
         const resolvedCashAmt = parseFloat(cashAmount || 0);
@@ -465,14 +571,39 @@ export async function POST(req) {
         const productIds = items.map(item => parseInt(item.productId)).filter(Boolean);
         const products = productIds.length > 0 ? await prisma.product.findMany({
             where: { id: { in: productIds } },
-            select: { id: true, costPrice: true, materialCost: true, cuttingCost: true, stitchingCost: true }
+            select: { id: true, unitPrice: true, costPrice: true, materialCost: true, cuttingCost: true, stitchingCost: true }
         }) : [];
 
         const productsMap = new Map();
         products.forEach(p => productsMap.set(p.id, p));
 
+        for (const item of items) {
+            if (!item.productId) continue;
+
+            const product = productsMap.get(Number(item.productId));
+
+            if (!product || product.unitPrice == null ||
+                item.unitPrice == null ||
+                !Number.isFinite(Number(item.unitPrice)) ||
+                Number(item.unitPrice) !== Number(product.unitPrice)) {
+                return NextResponse.json(
+                    { error: "Product price mismatch. Refresh the product list and use the discount field for price reductions." },
+                    { status: 400 }
+                );
+            }
+        }
+
+
         // Use transaction to ensure data integrity
         const result = await prisma.$transaction(async (tx) => {
+            const latestBookingMeasurement = await tx.measurement.findFirst({
+                where: { customerId: parseInt(customerId) },
+                orderBy: [
+                    { takenAt: "desc" },
+                    { id: "desc" }
+                ]
+            });
+
             // Fetch branch to get branch short code
             const targetBranch = resolvedBranchId 
                 ? await tx.branch.findUnique({ where: { id: resolvedBranchId }, select: { id: true, code: true, name: true } })
@@ -506,16 +637,47 @@ export async function POST(req) {
                     nextSeq = lastNum + 1;
                 }
             }
+            // Never reuse a denied booking number
+            const deniedBookings = await tx.bookingdenial.findMany({
+                where: {
+                    bookingNumber: { startsWith: prefix }
+                },
+                select: { bookingNumber: true }
+            });
+
+            for (const denied of deniedBookings) {
+                const deniedSeq = Number(
+                    denied.bookingNumber.split("-").pop()
+                );
+
+                if (Number.isInteger(deniedSeq)) {
+                    nextSeq = Math.max(nextSeq, deniedSeq + 1);
+                }
+            }
+
             const seq = String(nextSeq).padStart(4, "0");
             const bookingNumber = `${prefix}${seq}`;
 
+            validateBookingItemTotals(items, totalAmount);
+
             const parsedTotal = parseFloat(totalAmount || 0);
             const parsedAdvance = parseFloat(advanceAmount || 0);
-            const calcRemaining = (remainingAmount !== undefined && remainingAmount !== null && remainingAmount !== "")
-                ? parseFloat(remainingAmount)
-                : Math.max(0, parsedTotal - parsedAdvance);
+            const calcRemaining = Math.round(
+                Math.max(0, parsedTotal - parsedAdvance) * 100
+            ) / 100;
 
-            const shouldConfirmNow = Boolean(confirmNow);
+            const canConfirmDirectly = userRole === "ADMIN" || userRole === "CASHIER" || Boolean(session?.user?.isAdmin);
+            if (!Number.isFinite(parsedTotal) ||
+                !Number.isFinite(parsedAdvance) ||
+                parsedTotal < 0 ||
+                parsedAdvance < 0 ||
+                parsedAdvance > parsedTotal) {
+                throw new Error("Invalid booking total or advance amount.");
+            }
+
+            // Bookings without advance do not require cashier verification.
+            const shouldConfirmNow = parsedAdvance === 0 ||
+                (Boolean(confirmNow) && canConfirmDirectly);
             const isConfirmed = shouldConfirmNow;
             const confirmedAt = shouldConfirmNow ? new Date() : null;
             const confirmedById = shouldConfirmNow && session?.user?.id ? parseInt(session.user.id) : null;
@@ -544,6 +706,9 @@ export async function POST(req) {
                     status: "PENDING",
                     branchId: resolvedBranchId || null,
                     isConfirmed: isConfirmed,
+                    stockApplied: shouldConfirmNow,
+                    createdById: session?.user?.id
+                        ? Number(session.user.id) : null,
                     confirmedAt: confirmedAt,
                     confirmedById: confirmedById,
                     staff: {
@@ -580,30 +745,30 @@ export async function POST(req) {
                                 itemStatus: item.itemStatus || "PENDING",
                                 itemNote: item.itemNote || null,
                                 // Per-item measurements
-                                qameez_lambai: item.qameez_lambai || null,
-                                bazoo: item.bazoo || null,
-                                teera: item.teera || null,
-                                galaa: item.galaa || null,
-                                chaati: item.chaati || null,
-                                gheera: item.gheera || null,
-                                kaf: item.kaf || null,
-                                gehra_gird: item.gehra_gird || null,
-                                shalwar_lambai: item.shalwar_lambai || null,
-                                puhncha: item.puhncha || null,
-                                shalwar_gheera: item.shalwar_gheera || null,
-                                chaati_around: item.chaati_around || null,
-                                kamar_around: item.kamar_around || null,
-                                hip_around: item.hip_around || null,
-                                kandha: item.kandha || null,
-                                wskot_lambai: item.wskot_lambai || null,
-                                wskot_teera: item.wskot_teera || null,
-                                wskot_gala: item.wskot_gala || null,
-                                wskot_chaati: item.wskot_chaati || null,
-                                wskot_kamar: item.wskot_kamar || null,
-                                wskot_hip: item.wskot_hip || null,
-                                front_pocket: item.front_pocket || null,
-                                side_pocket: item.side_pocket || null,
-                                shalwar_pocket: item.shalwar_pocket || null,
+                                qameez_lambai: pid ? null : (latestBookingMeasurement?.qameez_lambai ?? null),
+                                bazoo: pid ? null : (latestBookingMeasurement?.bazoo ?? null),
+                                teera: pid ? null : (latestBookingMeasurement?.teera ?? null),
+                                galaa: pid ? null : (latestBookingMeasurement?.galaa ?? null),
+                                chaati: pid ? null : (latestBookingMeasurement?.chaati ?? null),
+                                gheera: pid ? null : (latestBookingMeasurement?.gheera ?? null),
+                                kaf: pid ? null : (latestBookingMeasurement?.kaf ?? null),
+                                gehra_gird: pid ? null : (latestBookingMeasurement?.gehra_gird ?? null),
+                                shalwar_lambai: pid ? null : (latestBookingMeasurement?.shalwar_lambai ?? null),
+                                puhncha: pid ? null : (latestBookingMeasurement?.puhncha ?? null),
+                                shalwar_gheera: pid ? null : (latestBookingMeasurement?.shalwar_gheera ?? null),
+                                chaati_around: pid ? null : (latestBookingMeasurement?.chaati_around ?? null),
+                                kamar_around: pid ? null : (latestBookingMeasurement?.kamar_around ?? null),
+                                hip_around: pid ? null : (latestBookingMeasurement?.hip_around ?? null),
+                                kandha: pid ? null : (latestBookingMeasurement?.kandha ?? null),
+                                wskot_lambai: pid ? null : (latestBookingMeasurement?.wskot_lambai ?? null),
+                                wskot_teera: pid ? null : (latestBookingMeasurement?.wskot_teera ?? null),
+                                wskot_gala: pid ? null : (latestBookingMeasurement?.wskot_gala ?? null),
+                                wskot_chaati: pid ? null : (latestBookingMeasurement?.wskot_chaati ?? null),
+                                wskot_kamar: pid ? null : (latestBookingMeasurement?.wskot_kamar ?? null),
+                                wskot_hip: pid ? null : (latestBookingMeasurement?.wskot_hip ?? null),
+                                front_pocket: pid ? null : (latestBookingMeasurement?.front_pocket ?? null),
+                                side_pocket: pid ? null : (latestBookingMeasurement?.side_pocket ?? null),
+                                shalwar_pocket: pid ? null : (latestBookingMeasurement?.shalwar_pocket ?? null),
                             };
                         })
                     }
@@ -644,14 +809,14 @@ export async function POST(req) {
                 }
             }
 
-            // 2. Decrement stock and create movement record for each item (only if product is set)
-            for (const item of items) {
+            // Deduct stock only for confirmed bookings
+            for (const item of (shouldConfirmNow ? items : [])) {
                 if (!item.productId) continue;
                 const productId = parseInt(item.productId);
                 const quantity = parseFloat(item.quantity);
 
                 // Update total product stock
-                await tx.product.update({
+                const updatedGlobalStock = await tx.product.update({
                     where: { id: productId },
                     data: {
                         quantity: { decrement: quantity }
@@ -659,8 +824,9 @@ export async function POST(req) {
                 });
 
                 // Update branch-specific stock
+                let stockAfter = updatedGlobalStock.quantity;
                 if (resolvedBranchId) {
-                    await tx.branch_product_stock.upsert({
+                    const updatedBranchStock = await tx.branch_product_stock.upsert({
                         where: {
                             branchId_productId: {
                                 branchId: resolvedBranchId,
@@ -676,6 +842,7 @@ export async function POST(req) {
                             quantity: { decrement: quantity }
                         }
                     });
+                    stockAfter = updatedBranchStock.quantity;
                 }
 
                 // Create stock movement record with branchId
@@ -686,9 +853,22 @@ export async function POST(req) {
                         type: 'OUT',
                         quantity: quantity,
                         unitCost: null,
+                        bookingId: booking.id,
+                        customerId: booking.customerId,
+                        movementReason: "BOOKING_SALE",
+                        previousQuantity: stockAfter.plus(quantity),
+                        remainingQuantity: stockAfter,
                         notes: `Booking Order: ${bookingNumber}`,
                         userId: session?.user?.id ? parseInt(session.user.id) : null
                     }
+                });
+            }
+
+            if (Number(advanceAmount || 0) > 0) {
+                await enforceDrWarning(tx, body, {
+                    customerId: effectiveBillingId,
+                    newDebt: Number(totalAmount),
+                    payment: Number(advanceAmount)
                 });
             }
 
@@ -732,6 +912,16 @@ export async function POST(req) {
                         }
                     });
 
+                    await saveDirectReceivingClassification(
+                        tx,
+                        {
+                            ...booking,
+                            advanceAmount: 0,
+                            remainingAmount: booking.totalAmount
+                        },
+                        receiving
+                    );
+
                     await tx.ledgerentry.create({
                         data: {
                             customerId: effectiveBillingId,
@@ -743,6 +933,17 @@ export async function POST(req) {
                             branchId: resolvedBranchId || null,
                             entryDate: bookingEntryDate
                         }
+                    });
+
+                    await recordBranchPaymentAllocation(tx, {
+                        receivingId: receiving.id,
+                        customerId: effectiveBillingId,
+                        receivingBranchId: Number(resolvedBranchId),
+                        allocations: [{
+                            owningBranchId: Number(resolvedBranchId),
+                            amount: advAmt.toFixed(2)
+                        }],
+                        actorId: Number(session.user.id)
                     });
 
                     // SYNC TO CASH / BANK ACCOUNT(S)
@@ -768,16 +969,25 @@ export async function POST(req) {
                         balance: { increment: balanceAdjustment }
                     }
                 });
+
+                await adjustCustomerBranchBalance(tx, {
+                    customerId: effectiveBillingId,
+                    branchId: resolvedBranchId,
+                    adjustment: parsedTotal.toFixed(2)
+                });
             }
 
             return booking;
         }, {
             maxWait: 5000,
-            timeout: 20000
+            timeout: 20000, isolationLevel: "Serializable"
         });
 
         return NextResponse.json(result, { status: 201 });
     } catch (error) {
+        const warningResponse = drWarningResponse(error);
+        if (warningResponse) return warningResponse;
+
         console.error("Failed to create booking:", error);
         return NextResponse.json(
             { error: "Failed to create booking: " + error.message, details: error.stack },
@@ -790,7 +1000,15 @@ export async function POST(req) {
 export async function PUT(req) {
     try {
         const session = await getServerSession(authOptions);
-        const isAdmin = session?.user?.role === "ADMIN";
+        if (!session?.user) {
+            return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        }
+        const isAdmin = session.user.role === "ADMIN";
+        if (!isAdmin && !checkPermission(session, "bookings", "edit")) {
+            return NextResponse.json({
+                error: "You do not have permission to edit bookings."
+            }, { status: 403 });
+        }
         const body = await req.json();
         const {
             id,
@@ -843,6 +1061,8 @@ export async function PUT(req) {
         }
 
         const booking = await prisma.$transaction(async (tx) => {
+            await protectReturnedBooking(tx, [Number(id)]);
+
             const currentBooking = await tx.booking.findUnique({
                 where: { id: parseInt(id) },
                 include: { customer: true, billingCustomer: true, items: true }
@@ -850,6 +1070,18 @@ export async function PUT(req) {
 
             if (!currentBooking) {
                 throw new Error("Booking not found");
+            }
+
+            if (["CANCELLED", "RETURNED"].includes(currentBooking.status)) {
+                throw new Error(
+                    "Cancelled or returned bookings cannot be modified."
+                );
+            }
+
+            if (["CANCELLED", "RETURNED"].includes(status)) {
+                throw new Error(
+                    "Use the Sale Returns workflow to cancel or return bookings."
+                );
             }
 
             const currentStitchItems = (currentBooking.items || []).filter(i => !i.productId);
@@ -860,8 +1092,82 @@ export async function PUT(req) {
             const areAllItemsDelivered = currentStitchItems.length === 0 || remainingSuitQty === 0;
             const isPaymentCleared = parseFloat(currentBooking.remainingAmount || 0) <= 0;
 
-            if (areAllItemsDelivered && isPaymentCleared) {
-                throw new Error("This booking is closed and fully paid. It cannot be edited.");
+            if (!isAdmin && (
+                !Number(session.user.branchId) ||
+                Number(currentBooking.branchId) !== Number(session.user.branchId) ||
+                (updateData.branchId !== undefined &&
+                 Number(updateData.branchId) !== Number(session.user.branchId))
+            )) {
+                throw new Error("You cannot edit bookings outside your branch.");
+            }
+
+            if (Array.isArray(items)) {
+                const expectedVersion = new Date(body.expectedUpdatedAt || 0).getTime();
+                const currentVersion = new Date(currentBooking.updatedAt).getTime();
+
+                if (!body.expectedUpdatedAt ||
+                    !Number.isFinite(expectedVersion) ||
+                    expectedVersion !== currentVersion) {
+                    throw new Error(
+                        "Booking has changed. Refresh and reopen it before editing."
+                    );
+                }
+            }
+
+            const isClosedBooking =
+                ["PAID", "TRANSFERRED_TO_LEDGER"].includes(currentBooking.status) ||
+                (areAllItemsDelivered && isPaymentCleared);
+
+            const isStaffAssignmentOnly = hasStaffUpdate &&
+                Object.keys(body).every(key =>
+                    ["id", "tailorId", "cutterId", "tailorIds", "cutterIds"].includes(key)
+                );
+
+            if (isClosedBooking && isStaffAssignmentOnly) {
+                const existingStaff = await tx.booking_staff.findMany({
+                    where: { bookingId: currentBooking.id }
+                });
+
+                const nextTailors = resolvedTailorIds ??
+                    existingStaff.filter(s => s.role === "TAILOR").map(s => s.customerId);
+
+                const nextCutters = resolvedCutterIds ??
+                    existingStaff.filter(s => s.role === "CUTTER").map(s => s.customerId);
+
+                await tx.booking_staff.deleteMany({
+                    where: { bookingId: currentBooking.id }
+                });
+
+                const assignments = [
+                    ...[...new Set(nextTailors)].map(customerId => ({
+                        bookingId: currentBooking.id,
+                        customerId,
+                        role: "TAILOR"
+                    })),
+                    ...[...new Set(nextCutters)].map(customerId => ({
+                        bookingId: currentBooking.id,
+                        customerId,
+                        role: "CUTTER"
+                    }))
+                ];
+
+                if (assignments.length > 0) {
+                    await tx.booking_staff.createMany({
+                        data: assignments
+                    });
+                }
+
+                return await tx.booking.update({
+                    where: { id: currentBooking.id },
+                    data: {
+                        tailorId: nextTailors[0] ?? null,
+                        cutterId: nextCutters[0] ?? null
+                    }
+                });
+            }
+
+            if (!isAdmin && isClosedBooking) {
+                throw new Error("Only an Admin can edit a closed booking.");
             }
 
             const isClosingStatus = status === "COMPLETED" || status === "PAID" || status === "TRANSFERRED_TO_LEDGER";
@@ -878,8 +1184,8 @@ export async function PUT(req) {
             if (advanceAmount !== undefined) {
                 const parsedAdvance = parseFloat(advanceAmount);
                 const currentAdvance = parseFloat(currentBooking.advanceAmount);
-                if (currentBooking.isConfirmed && parsedAdvance !== currentAdvance && !isAdmin) {
-                    throw new Error("Only an admin can edit the advance amount of a confirmed booking.");
+                if (currentBooking.isConfirmed && parsedAdvance !== currentAdvance) {
+                    throw new Error("Confirmed payments cannot be changed through booking editing. Use the payment or authorized correction process.");
                 }
             }
 
@@ -893,7 +1199,148 @@ export async function PUT(req) {
                 ? (billingCustomerId ? parseInt(billingCustomerId) : resolvedCustomerId)
                 : (currentBooking.billingCustomerId || resolvedCustomerId);
 
+            if (currentBooking.isConfirmed &&
+                resolvedCustomerId !== currentBooking.customerId) {
+                throw new Error(
+                    "The original customer of a confirmed booking cannot be changed through booking editing."
+                );
+            }
+
             const isBillingCustomerChanged = prevBillingCustomerId !== resolvedBillingCustomerId;
+
+            const existingTransferred = Number(currentBooking.transferredAmount || 0);
+
+            let editHistoryBefore = null;
+            let editLedgerEntryId = null;
+
+            if (currentBooking.isConfirmed && Array.isArray(items)) {
+                const account = await tx.customer.findUniqueOrThrow({
+                    where: { id: prevBillingCustomerId },
+                    select: { balance: true }
+                });
+
+                const originalItems = await tx.booking_item.findMany({
+                    where: { bookingId: currentBooking.id },
+                    include: {
+                        product: {
+                            select: { id: true, name: true, sku: true }
+                        },
+                        selectedOptions: {
+                            include: { stitchingOption: true }
+                        }
+                    },
+                    orderBy: { id: "asc" }
+                });
+
+                editHistoryBefore = {
+                    balance: account.balance,
+                    items: originalItems
+                };
+            }
+
+
+            if (currentBooking.isConfirmed && Array.isArray(items)) {
+                const pendingPayments = await tx.pendingpayment.findMany({
+                    where: { status: "PENDING" },
+                    select: {
+                        id: true,
+                        bookingId: true,
+                        customerId: true,
+                        source: true,
+                        payload: true
+                    }
+                });
+
+                for (const payment of pendingPayments) {
+                    const payload = payment.payload || {};
+
+                    const affectedIds = [
+                        payment.bookingId,
+                        payload.bookingId,
+                        ...(Array.isArray(payload.bookingIds)
+                            ? payload.bookingIds : []),
+                        ...(Array.isArray(payload.allocations)
+                            ? payload.allocations.map(a => a.bookingId) : []),
+                        ...(Array.isArray(payload.deliveries)
+                            ? payload.deliveries.map(d => d.bookingId) : [])
+                    ];
+
+                    const relatedAccount =
+                        ["LEDGER", "TRANSFER"].includes(payment.source) &&
+                        [prevBillingCustomerId, currentBooking.customerId]
+                            .includes(payment.customerId);
+
+                    if (affectedIds.some(
+                        bid => Number(bid) === currentBooking.id
+                    ) || relatedAccount) {
+                        throw new Error(
+                            `Verification #${payment.id} is pending. Resolve it before editing this booking.`
+                        );
+                    }
+                }
+            }
+
+            if (currentBooking.isConfirmed &&
+                Math.round(newTotal * 100) !==
+                Math.round(Number(currentBooking.totalAmount) * 100) &&
+                (!Array.isArray(items) || items.length === 0)) {
+                throw new Error(
+                    "Financial booking adjustments require complete booking item details."
+                );
+            }
+
+            if (currentBooking.isConfirmed &&
+                Math.round(newTotal * 100) !==
+                Math.round(Number(currentBooking.totalAmount) * 100)) {
+
+                const legacyTransfer = await tx.ledgerentry.findFirst({
+                    where: {
+                        bookingId: currentBooking.id,
+                        type: "CREDIT",
+                        description: {
+                            contains: "remaining balance transferred to"
+                        }
+                    },
+                    select: { id: true }
+                });
+
+                if (legacyTransfer) {
+                    throw new Error(
+                        "Historical balance transfer detected. Verify the original accounting before changing this booking total."
+                    );
+                }
+            }
+
+            if (currentBooking.isConfirmed &&
+                existingTransferred > 0 &&
+                Math.round(newTotal * 100) !==
+                Math.round(Number(currentBooking.totalAmount) * 100)) {
+                throw new Error(
+                    "This booking has a partially transferred balance. Financial editing requires verified debt allocation."
+                );
+            }
+
+            if (!Number.isFinite(newTotal) ||
+                !Number.isFinite(newAdvance) ||
+                !Number.isFinite(existingTransferred) ||
+                newTotal < 0 ||
+                newAdvance < 0 ||
+                existingTransferred < 0 ||
+                ((!currentBooking.isConfirmed || existingTransferred > 0) &&
+                    Math.round(newAdvance * 100) +
+                    Math.round(existingTransferred * 100) >
+                    Math.round(newTotal * 100))) {
+                throw new Error("Invalid booking total or advance. Existing payments must be preserved.");
+            }
+
+            if (currentBooking.isConfirmed && isBillingCustomerChanged) {
+                throw new Error("Use the authorized billing account transfer process.");
+            }
+
+            if (currentBooking.isConfirmed && updateData.branchId !== undefined &&
+                Number(updateData.branchId) !== Number(currentBooking.branchId)) {
+                throw new Error("The branch of a confirmed booking cannot be changed through ordinary editing.");
+            }
 
             if (currentBooking.isConfirmed) {
                 if (isBillingCustomerChanged) {
@@ -986,6 +1433,12 @@ export async function PUT(req) {
                             balance: { decrement: prevNet }
                         }
                     });
+
+                    await adjustCustomerBranchBalance(tx, {
+                        customerId: prevBillingCustomerId,
+                        branchId: branchId,
+                        adjustment: (-prevNet).toFixed(2)
+                    });
                 }
 
                 // 2. Post to Account B (New Billing Account)
@@ -1061,6 +1514,12 @@ export async function PUT(req) {
                             balance: { increment: newNet }
                         }
                     });
+
+                    await adjustCustomerBranchBalance(tx, {
+                        customerId: resolvedBillingCustomerId,
+                        branchId: branchId,
+                        adjustment: newNet.toFixed(2)
+                    });
                 }
 
                 // 3. Sync Cash difference if advance was modified during edit
@@ -1090,21 +1549,76 @@ export async function PUT(req) {
                 const billingName = currentBooking.billingCustomer?.name || currentBooking.customer.name;
 
                 // 1. Calculate Adjustments
-                const totalDiff = newTotal - parseFloat(currentBooking.totalAmount);
-                const advanceDiff = newAdvance - parseFloat(currentBooking.advanceAmount);
-                const balanceAdjustment = totalDiff - advanceDiff;
+                const totalDiff = (
+                    Math.round(newTotal * 100) -
+                    Math.round(Number(currentBooking.totalAmount) * 100)
+                ) / 100;
+                const advanceDiff = (
+                    Math.round(newAdvance * 100) -
+                    Math.round(Number(currentBooking.advanceAmount) * 100)
+                ) / 100;
+                const balanceAdjustment = Math.round((totalDiff - advanceDiff) * 100) / 100;
+
+                const previousExcess = Math.max(0,
+                    Math.round(Number(currentBooking.advanceAmount) * 100) -
+                    Math.round(Number(currentBooking.totalAmount) * 100)
+                );
+
+                const revisedExcess = Math.max(0,
+                    Math.round(newAdvance * 100) -
+                    Math.round(newTotal * 100)
+                );
+
+                if (revisedExcess > previousExcess) {
+                    const warningKey = [
+                        currentBooking.id,
+                        currentBooking.updatedAt.toISOString(),
+                        effectiveBillingId,
+                        Math.round(newTotal * 100),
+                        Math.round(newAdvance * 100)
+                    ].join(":");
+
+                    if (body.bookingCreditConfirmation !== warningKey) {
+                        const error = new Error("Confirm booking overpayment.");
+                        error.code = "BOOKING_CREDIT_WARNING";
+                        error.warning = {
+                            confirmationKey: warningKey,
+                            bookingNumber: currentBooking.bookingNumber,
+                            customerName: currentBooking.customer.name,
+                            billingName,
+                            revisedTotal: newTotal,
+                            paid: newAdvance,
+                            excess: revisedExcess / 100,
+                            additionalCredit:
+                                (revisedExcess - previousExcess) / 100
+                        };
+                        throw error;
+                    }
+                }
+
+                if (totalDiff < 0) {
+                    await enforceDrWarning(tx, body, {
+                        customerId: effectiveBillingId,
+                        newDebt: 0,
+                        payment: 0,
+                        discount: Math.abs(totalDiff)
+                    });
+                }
 
                 // 2. Create Ledger Entries for Adjustments
                 if (totalDiff !== 0) {
-                    await tx.ledgerentry.create({
+                    const adjustmentEntry = await tx.ledgerentry.create({
                         data: {
                             customerId: effectiveBillingId,
                             type: totalDiff > 0 ? "DEBIT" : "CREDIT",
                             amount: Math.abs(totalDiff),
-                            description: `Booking Adjustment (Total): ${currentBooking.bookingNumber}`,
+                            description: `Booking #${currentBooking.bookingNumber} - ${currentBooking.customer.name} - Bill adjustment`.slice(0, 191),
+                            branchId: currentBooking.branchId,
+                            entryDate: new Date(),
                             bookingId: currentBooking.id
                         }
                     });
+                    editLedgerEntryId = adjustmentEntry.id;
                 }
 
                 if (advanceDiff !== 0) {
@@ -1146,6 +1660,12 @@ export async function PUT(req) {
                             balance: { [balanceAdjustment > 0 ? 'increment' : 'decrement']: Math.abs(balanceAdjustment) }
                         }
                     });
+
+                    await adjustCustomerBranchBalance(tx, {
+                        customerId: effectiveBillingId,
+                        branchId: currentBooking.branchId,
+                        adjustment: balanceAdjustment.toFixed(2)
+                    });
                 }
             }
             } else {
@@ -1174,13 +1694,170 @@ export async function PUT(req) {
             if (Array.isArray(items) && items.length > 0) {
                 // A. Revert stock and log movements for existing items in this booking
                 const priorItems = await tx.booking_item.findMany({
-                    where: { bookingId: parseInt(id) }
+                    where: { bookingId: parseInt(id) },
+                    include: { selectedOptions: true }
                 });
 
-                for (const priorItem of priorItems) {
+                if (currentBooking.isConfirmed) {
+                    const toCents = value => {
+                        const n = Number(value);
+                        if (!Number.isFinite(n) || n < 0) {
+                            throw new Error("Invalid booking financial amount.");
+                        }
+                        return Math.round(n * 100);
+                    };
+
+                    const previousItemTotal = priorItems.reduce(
+                        (sum, item) => sum + toCents(item.totalPrice), 0
+                    );
+
+                    let revisedItemTotal = 0;
+
+                    for (const item of items) {
+                        const quantity = Number(item.quantity);
+
+                        if (!Number.isFinite(quantity) || quantity <= 0) {
+                            throw new Error("Invalid item quantity.");
+                        }
+
+                        const gross = Math.round(
+                            toCents(item.unitPrice) * quantity
+                        );
+
+                        const discount = toCents(item.discount ?? 0);
+
+                        const originalItem = priorItems.find(
+                            i => i.id === Number(item.bookingItemId)
+                        );
+
+                        if (!originalItem ||
+                            discount !== toCents(originalItem.discount ?? 0)) {
+                            throw new Error(
+                                "پرانی رعایت تبدیل نہیں کی جا سکتی۔ ایڈمن سے رابطہ کریں۔"
+                            );
+                        }
+
+                        const net = toCents(item.totalPrice);
+
+                        if (discount > gross || net !== gross - discount) {
+                            throw new Error("Invalid item discount or net total.");
+                        }
+
+                        revisedItemTotal += net;
+                    }
+
+                    const expectedTotal =
+                        toCents(currentBooking.totalAmount) +
+                        revisedItemTotal - previousItemTotal;
+
+                    if (expectedTotal < 0 ||
+                        toCents(newTotal) !== expectedTotal) {
+                        throw new Error(
+                            "Revised bill does not match verified item adjustments."
+                        );
+                    }
+
+                    const oldStitching = priorItems.filter(i => !i.productId);
+                    const newStitching = items.filter(i => !Number(i.productId));
+
+                    if (oldStitching.length !== newStitching.length) {
+                        throw new Error("Confirmed stitching rows cannot be added or removed. Edit their stitching options instead.");
+                    }
+
+                    const seenStitching = new Set();
+
+                    for (const item of newStitching) {
+                        const itemId = Number(item.bookingItemId);
+                        const original = oldStitching.find(i => i.id === itemId);
+
+                        if (!original || seenStitching.has(itemId)) {
+                            throw new Error("Invalid or duplicate stitching item.");
+                        }
+
+                        if (Number(original.quantity) !== Number(item.quantity)) {
+                            throw new Error("Confirmed stitching quantities cannot be changed.");
+                        }
+
+                        if (original.itemStatus !== (item.itemStatus || "PENDING")) {
+                            throw new Error("Use the delivery process to change item status.");
+                        }
+
+                        const optionIds = (item.selectedOptionIds || []).map(Number);
+
+                        if (optionIds.some(id => !Number.isInteger(id) || id <= 0) ||
+                            new Set(optionIds).size !== optionIds.length) {
+                            throw new Error("Invalid or duplicate stitching options.");
+                        }
+
+                        const savedOptions = new Map(
+                            original.selectedOptions.map(o => [
+                                o.stitchingOptionId,
+                                Math.round(Number(o.price) * 100)
+                            ])
+                        );
+
+                        const addedIds = optionIds.filter(id => !savedOptions.has(id));
+
+                        const addedOptions = await tx.stitching_option.findMany({
+                            where: { id: { in: addedIds }, isActive: true },
+                            select: { id: true, price: true }
+                        });
+
+                        if (addedOptions.length !== addedIds.length) {
+                            throw new Error("Invalid or inactive stitching option.");
+                        }
+
+                        let expectedPrice = Math.round(Number(original.unitPrice) * 100);
+
+                        for (const [optionId, price] of savedOptions) {
+                            if (!optionIds.includes(optionId)) {
+                                expectedPrice -= price;
+                            }
+                        }
+
+                        for (const option of addedOptions) {
+                            expectedPrice += Math.round(Number(option.price) * 100);
+                        }
+
+                        if (expectedPrice < 0 ||
+                            !Number.isFinite(Number(item.unitPrice)) ||
+                            Math.round(Number(item.unitPrice) * 100) !== expectedPrice) {
+                            throw new Error("Stitching price mismatch. Refresh the booking before editing.");
+                        }
+
+                        seenStitching.add(itemId);
+                    }
+
+                    const oldProducts = priorItems.filter(i => i.productId);
+                    const newProducts = items.filter(i => Number(i.productId) > 0);
+
+                    if (oldProducts.length !== newProducts.length) {
+                        throw new Error("Products cannot be added or removed from confirmed bookings.");
+                    }
+
+                    const seen = new Set();
+
+                    for (const item of newProducts) {
+                        const itemId = Number(item.bookingItemId);
+                        const original = oldProducts.find(i => i.id === itemId);
+
+                        if (!original || seen.has(itemId) ||
+                            Number(original.productId) !== Number(item.productId) ||
+                            Number(original.quantity) !== Number(item.quantity) ||
+                            Number(original.unitPrice) !== Number(item.unitPrice) ||
+                            Number(original.discount) !== Number(item.discount || 0) ||
+                            Number(original.totalPrice) !== Number(item.totalPrice)) {
+                            throw new Error("Confirmed product details are locked.");
+                        }
+
+                        seen.add(itemId);
+                    }
+                }
+
+                for (const priorItem of (currentBooking.stockApplied && !currentBooking.isConfirmed ? priorItems : [])) {
                     if (!priorItem.productId) continue;
                     
-                    await tx.product.update({
+                    const updatedStock = await tx.product.update({
                         where: { id: priorItem.productId },
                         data: {
                             quantity: { increment: priorItem.quantity }
@@ -1192,26 +1869,200 @@ export async function PUT(req) {
                             productId: priorItem.productId,
                             type: 'IN',
                             quantity: priorItem.quantity,
+                            bookingId: currentBooking.id,
+                            customerId: currentBooking.customerId,
+                            movementReason: "BOOKING_EDIT_REVERSAL",
+                            previousQuantity: updatedStock.quantity.minus(priorItem.quantity),
+                            remainingQuantity: updatedStock.quantity,
                             notes: `Booking Update Reversal: ${currentBooking.bookingNumber}`
                         }
                     });
                 }
 
+                // Protect existing physical delivery quantities.
+                const deliveredQuantities = rows => {
+                    const quantities = new Map();
+
+                    for (const item of rows) {
+                        if (item.itemStatus !== "DELIVERED") continue;
+
+                        const key = JSON.stringify([
+                            Number(item.productId) || null,
+                            item.stitchingType || "SUIT"
+                        ]);
+
+                        const quantity = Number(item.quantity);
+
+                        if (!Number.isFinite(quantity) || quantity <= 0) {
+                            throw new Error("Invalid delivered item quantity.");
+                        }
+
+                        quantities.set(
+                            key,
+                            (quantities.get(key) || 0) + quantity
+                        );
+                    }
+
+                    return JSON.stringify(
+                        [...quantities.entries()].sort(
+                            (a, b) => a[0].localeCompare(b[0])
+                        )
+                    );
+                };
+
+                if (deliveredQuantities(currentBooking.items) !==
+                    deliveredQuantities(items)) {
+                    throw new Error(
+                        "Delivered quantities cannot be changed through booking editing. Use the delivery workflow."
+                    );
+                }
+
                 // B. Delete existing items
-                await tx.booking_item.deleteMany({ where: { bookingId: parseInt(id) } });
+                if (!currentBooking.isConfirmed) {
+                    await tx.booking_item.deleteMany({
+                        where: { bookingId: parseInt(id) }
+                    });
+                }
 
                 // C. Recreate new items
                 const productIds = items.map(i => parseInt(i.productId)).filter(Boolean);
                 const products = productIds.length > 0 ? await tx.product.findMany({
                     where: { id: { in: productIds } },
-                    select: { id: true, costPrice: true, materialCost: true, cuttingCost: true, stitchingCost: true }
+                    select: { id: true, unitPrice: true, costPrice: true, materialCost: true, cuttingCost: true, stitchingCost: true }
                 }) : [];
                 const productsMap = new Map(products.map(p => [p.id, p]));
+
+                if (!currentBooking.isConfirmed) {
+                    validateBookingItemTotals(items, newTotal);
+
+                    for (const item of items) {
+                        if (!item.productId) continue;
+
+                        const pid = Number(item.productId);
+
+                        const original = priorItems.find(
+                            row => row.id === Number(item.bookingItemId) &&
+                                row.productId === pid
+                        );
+
+                        const expectedPrice = original
+                            ? original.unitPrice
+                            : productsMap.get(pid)?.unitPrice;
+
+                        if (expectedPrice == null ||
+                            item.unitPrice == null ||
+                            !Number.isFinite(Number(item.unitPrice)) ||
+                            Number(item.unitPrice) !== Number(expectedPrice)) {
+                            throw new Error(
+                                "Product unit price cannot be changed. Use the discount field."
+                            );
+                        }
+                    }
+                }
+
 
                 for (const item of items) {
                     const pid = item.productId ? parseInt(item.productId) : null;
                     const product = pid ? productsMap.get(pid) : null;
                     const selectedOptionIds = (item.selectedOptionIds || []).map(Number).filter(Boolean);
+
+                    if (currentBooking.isConfirmed && pid) continue;
+
+                    if (currentBooking.isConfirmed) {
+                        const original = priorItems.find(
+                            i => i.id === Number(item.bookingItemId)
+                        );
+
+                        if (!original || original.productId) {
+                            throw new Error("Invalid stitching item.");
+                        }
+
+                        await tx.booking_item.update({
+                            where: { id: original.id },
+                            data: {
+                                unitPrice: Number(item.unitPrice),
+                                totalPrice: Number(item.totalPrice),
+                                discount: Number(item.discount || 0),
+                                ...(typeof item.hasShalwarPocket === "boolean"
+                                    ? { hasShalwarPocket: item.hasShalwarPocket }
+                                    : {}),
+                                ...(typeof item.hasFrontPockets === "boolean"
+                                    ? { hasFrontPockets: item.hasFrontPockets }
+                                    : {}),
+
+                                ...Object.fromEntries(
+                                    [
+                                        "cuffType", "pohnchaType",
+                                        "gheraType", "galaType",
+                                        "galaSize", "pocketType",
+                                        "shalwarType", "itemNote"
+                                    ]
+                                    .filter(key => item[key] !== undefined)
+                                    .map(key => [key, item[key] || null])
+                                )
+                            }
+                        });
+
+                        const existingIds = original.selectedOptions.map(
+                            opt => opt.stitchingOptionId
+                        );
+
+                        const removedIds = existingIds.filter(
+                            oid => !selectedOptionIds.includes(oid)
+                        );
+
+                        const addedIds = selectedOptionIds.filter(
+                            oid => !existingIds.includes(oid)
+                        );
+
+                        if (removedIds.length) {
+                            await tx.booking_item_stitching_option.deleteMany({
+                                where: {
+                                    bookingItemId: original.id,
+                                    stitchingOptionId: { in: removedIds }
+                                }
+                            });
+                        }
+
+                        if (addedIds.length) {
+                            const options = await tx.stitching_option.findMany({
+                                where: { id: { in: addedIds }, isActive: true },
+                                select: { id: true, price: true }
+                            });
+
+                            if (options.length !== addedIds.length) {
+                                throw new Error("Invalid stitching options.");
+                            }
+
+                            await tx.booking_item_stitching_option.createMany({
+                                data: options.map(opt => ({
+                                    bookingItemId: original.id,
+                                    stitchingOptionId: opt.id,
+                                    price: opt.price
+                                }))
+                            });
+                        }
+
+                        continue;
+                    }
+
+
+                    const originalMeasurementItem = priorItems.find(
+                        i => i.id === Number(item.bookingItemId) &&
+                            i.productId == null
+                    );
+
+                    const savedMeasurementSource = pid
+                        ? null
+                        : originalMeasurementItem || await tx.measurement.findFirst({
+                            where: {
+                                customerId: currentBooking.customerId
+                            },
+                            orderBy: [
+                                { takenAt: "desc" },
+                                { id: "desc" }
+                            ]
+                        });
 
                     const createdItem = await tx.booking_item.create({
                         data: {
@@ -1237,44 +2088,52 @@ export async function PUT(req) {
                             itemStatus: item.itemStatus || "PENDING",
                             itemNote: item.itemNote || null,
                             stitchingType: item.stitchingType || "SUIT",
-                            qameez_lambai: item.qameez_lambai || null,
-                            bazoo: item.bazoo || null,
-                            teera: item.teera || null,
-                            galaa: item.galaa || null,
-                            chaati: item.chaati || null,
-                            gheera: item.gheera || null,
-                            kaf: item.kaf || null,
-                            gehra_gird: item.gehra_gird || null,
-                            shalwar_lambai: item.shalwar_lambai || null,
-                            puhncha: item.puhncha || null,
-                            shalwar_gheera: item.shalwar_gheera || null,
-                            chaati_around: item.chaati_around || null,
-                            kamar_around: item.kamar_around || null,
-                            hip_around: item.hip_around || null,
-                            kandha: item.kandha || null,
-                            wskot_lambai: item.wskot_lambai || null,
-                            wskot_teera: item.wskot_teera || null,
-                            wskot_gala: item.wskot_gala || null,
-                            wskot_chaati: item.wskot_chaati || null,
-                            wskot_kamar: item.wskot_kamar || null,
-                            wskot_hip: item.wskot_hip || null,
-                            front_pocket: item.front_pocket || null,
-                            side_pocket: item.side_pocket || null,
-                            shalwar_pocket: item.shalwar_pocket || null,
+                            qameez_lambai: savedMeasurementSource?.qameez_lambai ?? null,
+                            bazoo: savedMeasurementSource?.bazoo ?? null,
+                            teera: savedMeasurementSource?.teera ?? null,
+                            galaa: savedMeasurementSource?.galaa ?? null,
+                            chaati: savedMeasurementSource?.chaati ?? null,
+                            gheera: savedMeasurementSource?.gheera ?? null,
+                            kaf: savedMeasurementSource?.kaf ?? null,
+                            gehra_gird: savedMeasurementSource?.gehra_gird ?? null,
+                            shalwar_lambai: savedMeasurementSource?.shalwar_lambai ?? null,
+                            puhncha: savedMeasurementSource?.puhncha ?? null,
+                            shalwar_gheera: savedMeasurementSource?.shalwar_gheera ?? null,
+                            chaati_around: savedMeasurementSource?.chaati_around ?? null,
+                            kamar_around: savedMeasurementSource?.kamar_around ?? null,
+                            hip_around: savedMeasurementSource?.hip_around ?? null,
+                            kandha: savedMeasurementSource?.kandha ?? null,
+                            wskot_lambai: savedMeasurementSource?.wskot_lambai ?? null,
+                            wskot_teera: savedMeasurementSource?.wskot_teera ?? null,
+                            wskot_gala: savedMeasurementSource?.wskot_gala ?? null,
+                            wskot_chaati: savedMeasurementSource?.wskot_chaati ?? null,
+                            wskot_kamar: savedMeasurementSource?.wskot_kamar ?? null,
+                            wskot_hip: savedMeasurementSource?.wskot_hip ?? null,
+                            front_pocket: savedMeasurementSource?.front_pocket ?? null,
+                            side_pocket: savedMeasurementSource?.side_pocket ?? null,
+                            shalwar_pocket: savedMeasurementSource?.shalwar_pocket ?? null,
                         }
                     });
 
                     if (selectedOptionIds.length > 0) {
                         const validOptions = await tx.stitching_option.findMany({ where: { id: { in: selectedOptionIds } }, select: { id: true, price: true } });
                         await tx.booking_item_stitching_option.createMany({
-                            data: validOptions.map(opt => ({ bookingItemId: createdItem.id, stitchingOptionId: opt.id, price: opt.price }))
+                            data: validOptions.map(opt => ({ bookingItemId: createdItem.id, stitchingOptionId: opt.id, price: (
+                                currentBooking.isConfirmed
+                                    ? priorItems.find(
+                                        i => i.id === Number(item.bookingItemId)
+                                    )?.selectedOptions.find(
+                                        so => so.stitchingOptionId === opt.id
+                                    )?.price ?? opt.price
+                                    : opt.price
+                            ) }))
                         });
                     }
 
                     // D. Decrement stock and log movements for new items
-                    if (pid) {
+                    if (pid && currentBooking.stockApplied && !currentBooking.isConfirmed) {
                         const quantity = parseFloat(item.quantity) || 1;
-                        await tx.product.update({
+                        const updatedStock = await tx.product.update({
                             where: { id: pid },
                             data: {
                                 quantity: { decrement: quantity }
@@ -1286,6 +2145,11 @@ export async function PUT(req) {
                                 productId: pid,
                                 type: 'OUT',
                                 quantity: quantity,
+                                bookingId: currentBooking.id,
+                                customerId: currentBooking.customerId,
+                                movementReason: "BOOKING_EDIT",
+                                previousQuantity: updatedStock.quantity.plus(quantity),
+                                remainingQuantity: updatedStock.quantity,
                                 notes: `Booking Update: ${currentBooking.bookingNumber}`
                             }
                         });
@@ -1293,18 +2157,35 @@ export async function PUT(req) {
                 }
             }
 
+            if (!currentBooking.isConfirmed &&
+                status && status !== currentBooking.status) {
+                throw new Error("Confirm booking before changing its status");
+            }
+
             if (status && status !== currentBooking.status) {
                 await handleReturnedStatusTransition(tx, currentBooking.id, currentBooking, status);
             }
 
             // 6. Perform the actual update
-            const calcPutRemaining = Math.max(0, newTotal - newAdvance);
+            const calcPutRemaining = Math.max(
+                0,
+                Math.round(newTotal * 100) -
+                Math.round(newAdvance * 100) -
+                Math.round(existingTransferred * 100)
+            ) / 100;
+
+            if (["PAID", "TRANSFERRED_TO_LEDGER"].includes(currentBooking.status) &&
+                (!status || ["PAID", "TRANSFERRED_TO_LEDGER"].includes(status))) {
+                updateData.status = calcPutRemaining === 0 ? "PAID" : "TRANSFERRED_TO_LEDGER";
+            }
             updateData.totalAmount = newTotal;
             updateData.advanceAmount = newAdvance;
             updateData.remainingAmount = calcPutRemaining;
-            updateData.billStatus = calcPutRemaining <= 0 ? "Clear" : (newAdvance <= 0 ? "Pending" : "Partially Pending");
+            updateData.billStatus = !currentBooking.isConfirmed
+                ? "Awaiting Confirmation"
+                : calcPutRemaining <= 0 ? "Clear" : (newAdvance + existingTransferred <= 0 ? "Pending" : "Partially Pending");
 
-            return await tx.booking.update({
+            const revisedBooking = await tx.booking.update({
                 where: { id: parseInt(id) },
                 data: updateData,
                 include: {
@@ -1322,16 +2203,131 @@ export async function PUT(req) {
                     }
                 }
             });
+            if (editHistoryBefore) {
+                const editorId = Number(session.user.id);
+
+                if (!Number.isInteger(editorId) || editorId <= 0) {
+                    throw new Error("Unable to identify booking editor.");
+                }
+
+                const accountAfter = await tx.customer.findUniqueOrThrow({
+                    where: { id: prevBillingCustomerId },
+                    select: { balance: true }
+                });
+
+                const effectiveDiscount = (rows, total) =>
+                    (rows.reduce((sum, row) =>
+                        sum + Math.round(
+                            Number(row.unitPrice) *
+                            Number(row.quantity) * 100
+                        ), 0
+                    ) - Math.round(Number(total) * 100)) / 100;
+
+                const snapshot = (b, rows) => JSON.parse(JSON.stringify({
+                    bookingId: b.id,
+                    bookingNumber: b.bookingNumber,
+                    customerId: b.customerId,
+                    billingCustomerId: b.billingCustomerId,
+                    branchId: b.branchId,
+                    totalAmount: b.totalAmount,
+                    advanceAmount: b.advanceAmount,
+                    remainingAmount: b.remainingAmount,
+                    transferredAmount: b.transferredAmount,
+                    status: b.status,
+                    billStatus: b.billStatus,
+                    notes: b.notes,
+                    items: rows
+                }));
+
+                await tx.bookingedithistory.create({
+                    data: {
+                        bookingId: currentBooking.id,
+                        bookingNumber: currentBooking.bookingNumber,
+                        branchId: currentBooking.branchId,
+                        customerId: currentBooking.customerId,
+                        billingCustomerId: prevBillingCustomerId,
+                        editedById: editorId,
+                        previousTotal: currentBooking.totalAmount,
+                        revisedTotal: revisedBooking.totalAmount,
+                        adjustment: (
+                            Math.round(Number(revisedBooking.totalAmount) * 100) -
+                            Math.round(Number(currentBooking.totalAmount) * 100)
+                        ) / 100,
+                        previousBalance: editHistoryBefore.balance,
+                        revisedBalance: accountAfter.balance,
+                        previousDiscount: effectiveDiscount(
+                            editHistoryBefore.items,
+                            currentBooking.totalAmount
+                        ),
+                        revisedDiscount: effectiveDiscount(
+                            revisedBooking.items,
+                            revisedBooking.totalAmount
+                        ),
+                        advanceAmount: currentBooking.advanceAmount,
+                        ledgerEntryId: editLedgerEntryId,
+                        beforeData: snapshot(
+                            currentBooking,
+                            editHistoryBefore.items
+                        ),
+                        afterData: snapshot(
+                            revisedBooking,
+                            revisedBooking.items
+                        )
+                    }
+                });
+            }
+
+            return revisedBooking;
         }, {
             maxWait: 5000,
-            timeout: 20000
+            timeout: 20000,
+            isolationLevel: "Serializable"
         });
 
         return NextResponse.json(booking);
     } catch (error) {
+        const warningResponse = drWarningResponse(error);
+        if (warningResponse) return warningResponse;
+
+        if (error.code === "BOOKING_CREDIT_WARNING") {
+            return NextResponse.json({
+                code: error.code,
+                warning: error.warning
+            }, { status: 409 });
+        }
+
         console.error("Failed to update booking:", error);
         return NextResponse.json(
-            { error: "Failed to update booking: " + error.message },
+            { error: (() => {
+                const translations = {
+    "Booking not found": "بکنگ نہیں ملی۔ دوبارہ تلاش کریں۔",
+    "You cannot edit bookings outside your branch.": "آپ دوسری برانچ کی بکنگ تبدیل نہیں کر سکتے۔",
+    "Booking has changed. Refresh and reopen it before editing.": "بکنگ تبدیل ہو چکی ہے۔ صفحہ ریفریش کر کے دوبارہ کوشش کریں۔",
+    "Only an Admin can edit a closed booking.": "بند بکنگ میں تبدیلی کے لیے ایڈمن سے رابطہ کریں۔",
+    "Confirmed payments cannot be changed through booking editing. Use the payment or authorized correction process.": "پہلے سے تصدیق شدہ ادائیگی تبدیل نہیں ہو سکتی۔ کیشیئر یا ایڈمن سے رابطہ کریں۔",
+    "Historical balance transfer detected. Verify the original accounting before changing this booking total.": "اس بکنگ کا پرانا بقایا منتقل ہو چکا ہے۔ رقم تبدیل کرنے سے پہلے ایڈمن سے حساب کی تصدیق کروائیں۔",
+    "This booking has a partially transferred balance. Financial editing requires verified debt allocation.": "اس بکنگ کا کچھ بقایا دوسرے اکاؤنٹ میں منتقل ہو چکا ہے۔ رقم تبدیل کرنے کے لیے ایڈمن سے رابطہ کریں۔",
+    "Invalid booking total or advance. Existing payments must be preserved.": "بل یا ادا شدہ رقم درست نہیں ہے۔ رقم دوبارہ چیک کریں۔",
+    "Use the authorized billing account transfer process.": "بلنگ اکاؤنٹ تبدیل کرنے کے لیے بیلنس ٹرانسفر کا طریقہ استعمال کریں۔",
+    "Stitching price mismatch. Refresh the booking before editing.": "سلائی کی قیمت درست نہیں ہے۔ صفحہ ریفریش کر کے دوبارہ کوشش کریں۔",
+    "Confirmed product details are locked.": "تصدیق شدہ کپڑے کی تفصیلات تبدیل نہیں کی جا سکتیں۔",
+    "Invalid item discount or net total.": "رعایت یا بل کی رقم درست نہیں ہے۔ دوبارہ چیک کریں۔",
+    "Revised bill does not match verified item adjustments.": "نیا بل سلائی کی تبدیلیوں سے مطابقت نہیں رکھتا۔ دوبارہ کوشش کریں۔",
+    "Use the delivery process to change item status.": "سوٹ کی حالت تبدیل کرنے کے لیے ڈیلیوری کا طریقہ استعمال کریں۔"
+};
+                const message = String(error.message || "");
+                if (translations[message]) return translations[message];
+
+                if (/^Verification #\d+ is pending/.test(message)) {
+                    return "ادائیگی کی تصدیق باقی ہے۔ پہلے کیشیئر سے تصدیق کروائیں۔";
+                }
+
+                if (/^[\u0600-\u06FF]/.test(message)) {
+                    return message;
+                }
+
+                return "بکنگ محفوظ نہیں ہو سکی۔ دوبارہ کوشش کریں یا ایڈمن سے رابطہ کریں۔";
+            })() },
             { status: 500 }
         );
     }
@@ -1339,101 +2335,36 @@ export async function PUT(req) {
 
 // DELETE - Delete a booking
 export async function DELETE(req) {
-    try {
-        const session = await getServerSession(authOptions);
-        if (session?.user?.role !== "ADMIN") {
-            return NextResponse.json(
-                { error: "Unauthorized. Only administrators can delete bookings." },
-                { status: 403 }
-            );
-        }
+    const session = await getServerSession(authOptions);
 
-        const { searchParams } = new URL(req.url);
-        const id = searchParams.get("id");
-
-        if (!id) {
-            return NextResponse.json(
-                { error: "Booking ID is required" },
-                { status: 400 }
-            );
-        }
-
-        const result = await prisma.$transaction(async (tx) => {
-            const booking = await tx.booking.findUnique({
-                where: { id: parseInt(id) },
-                include: { items: true, customer: true }
-            });
-
-            if (!booking) {
-                throw new Error("Booking not found");
-            }
-
-            // 1. Revert Balance & Cash only if confirmed (unconfirmed bookings have no ledger entries)
-            if (booking.isConfirmed) {
-                const balanceReversal = parseFloat(booking.totalAmount) - parseFloat(booking.advanceAmount);
-                await tx.customer.update({
-                    where: { id: booking.customerId },
-                    data: {
-                        balance: { decrement: balanceReversal }
-                    }
-                });
-
-                // 2. Revert Cash if advance was paid
-                if (parseFloat(booking.advanceAmount) > 0) {
-                    const cashAccount = await tx.customer.findFirst({ where: { name: 'Cash Account' } });
-                    if (cashAccount) {
-                        await tx.customer.update({
-                            where: { id: cashAccount.id },
-                            data: { balance: { decrement: parseFloat(booking.advanceAmount) } }
-                        });
-                    }
-                }
-            }
-
-            // 3. Revert Stock
-            for (const item of booking.items) {
-                if (!item.productId) continue;
-                await tx.product.update({
-                    where: { id: item.productId },
-                    data: { quantity: { increment: item.quantity } }
-                });
-
-                await tx.stockmovement.create({
-                    data: {
-                        productId: item.productId,
-                        type: 'IN',
-                        quantity: item.quantity,
-                        notes: `Booking Deletion Reversal: ${booking.bookingNumber}`
-                    }
-                });
-            }
-
-            // 4. Delete Ledger Entries
-            await tx.ledgerentry.deleteMany({
-                where: { bookingId: parseInt(id) }
-            });
-
-            // 5. Delete the booking
-            await tx.booking.delete({
-                where: { id: parseInt(id) }
-            });
-
-            return { message: "Booking and association records reverted successfully" };
-        });
-
-        return NextResponse.json(result);
-    } catch (error) {
-        console.error("Failed to delete booking:", error);
+    if (session?.user?.role !== "ADMIN") {
         return NextResponse.json(
-            { error: "Failed to delete booking" },
-            { status: 500 }
+            { error: "Unauthorized" },
+            { status: 403 }
         );
     }
+
+    return NextResponse.json(
+        {
+            error: "Permanent deletion is disabled. Use Deny Booking for unconfirmed bookings. Confirmed bookings must be preserved."
+        },
+        { status: 409 }
+    );
 }
 
 // PATCH - Update a single booking item's status and/or note
 export async function PATCH(req) {
     try {
+        const session = await getServerSession(authOptions);
+        if (!session?.user) {
+            return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        }
+        const isAdmin = session.user.role === "ADMIN";
+        if (!isAdmin && !checkPermission(session, "bookings", "edit")) {
+            return NextResponse.json({
+                error: "You do not have permission to edit bookings."
+            }, { status: 403 });
+        }
         const { itemId, itemStatus, itemNote } = await req.json();
         if (!itemId) {
             return NextResponse.json({ error: "itemId is required" }, { status: 400 });
@@ -1442,7 +2373,95 @@ export async function PATCH(req) {
         if (itemStatus !== undefined) data.itemStatus = itemStatus;
         if (itemNote !== undefined) data.itemNote = itemNote;
 
-        const updated = await prisma.booking_item.update({
+        return await prisma.$transaction(async (tx) => {
+        const itemRef = await tx.booking_item.findUnique({
+            where: { id: parseInt(itemId) },
+            select: { bookingId: true }
+        });
+
+        if (!itemRef) {
+            return NextResponse.json(
+                { error: "Item not found" },
+                { status: 404 }
+            );
+        }
+
+        await tx.$queryRaw`
+            SELECT id FROM booking
+            WHERE id = ${itemRef.bookingId}
+            FOR UPDATE
+        `;
+
+        const existingItem = await tx.booking_item.findUnique({
+            where: { id: parseInt(itemId) }
+        });
+
+        if (!existingItem) {
+            return NextResponse.json({ error: "Item not found" }, { status: 404 });
+        }
+
+        const parentBooking = await tx.booking.findUnique({
+            where: { id: existingItem.bookingId },
+            include: { items: true }
+        });
+
+        if (!parentBooking) {
+            return NextResponse.json({ error: "Booking not found" }, { status: 404 });
+        }
+
+        if (["CANCELLED", "RETURNED"].includes(parentBooking.status)) {
+            return NextResponse.json({
+                error: "Cancelled or returned bookings cannot be modified."
+            }, { status: 409 });
+        }
+
+        if (Number(existingItem.returnedQuantity || 0) >=
+            Number(existingItem.quantity)) {
+            return NextResponse.json({
+                error: "Cancelled or returned items cannot be modified."
+            }, { status: 409 });
+        }
+
+        if (["CANCELLED", "RETURNED"].includes(itemStatus)) {
+            return NextResponse.json({
+                error: "Use the Sale Returns workflow to cancel or return items."
+            }, { status: 409 });
+        }
+
+        if (!parentBooking.isConfirmed &&
+            itemStatus !== undefined &&
+            itemStatus !== existingItem.itemStatus) {
+            return NextResponse.json(
+                { error: "Confirm booking before changing item status" },
+                { status: 409 }
+            );
+        }
+
+        const stitchItems = parentBooking.items.filter(i => !i.productId);
+        const closed = ["PAID", "TRANSFERRED_TO_LEDGER"].includes(parentBooking.status) ||
+            (stitchItems.every(i => i.itemStatus === "DELIVERED") &&
+             Number(parentBooking.remainingAmount) <= 0);
+
+        if (!isAdmin && (
+            closed ||
+            !Number(session.user.branchId) ||
+            Number(parentBooking.branchId) !== Number(session.user.branchId)
+        )) {
+            return NextResponse.json({
+                error: "You are not allowed to edit this booking item."
+            }, { status: 403 });
+        }
+
+        if (itemStatus !== undefined &&
+            itemStatus !== existingItem.itemStatus &&
+            (itemStatus === "DELIVERED" ||
+             existingItem.itemStatus === "DELIVERED")) {
+            return NextResponse.json({
+                error: "Use the delivery workflow to change delivery status."
+            }, { status: 403 });
+        }
+
+        const updated = await tx.booking_item.update({
             where: { id: parseInt(itemId) },
             data,
             include: {
@@ -1451,6 +2470,7 @@ export async function PATCH(req) {
             }
         });
         return NextResponse.json(updated);
+        }, { isolationLevel: "Serializable" });
     } catch (error) {
         console.error("Failed to update booking item:", error);
         return NextResponse.json({ error: "Failed to update booking item" }, { status: 500 });

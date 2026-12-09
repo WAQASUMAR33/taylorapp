@@ -1,8 +1,62 @@
+import { phoneSearchConditions } from "@/lib/customerPhoneSearch.mjs";
+
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { checkPermission } from "@/lib/permissions";
+
+async function authorizeMeasurement(action, req) {
+    const session = await getServerSession(authOptions);
+
+    if (!session?.user?.id) {
+        return NextResponse.json(
+            { error: "Please sign in again." },
+            { status: 401 }
+        );
+    }
+
+    const can = (module, permission) =>
+        checkPermission(session, module, permission);
+
+    let allowed = can("measurements", action);
+
+    if (action === "view") {
+        const params = new URL(req.url).searchParams;
+        const specificCustomer =
+            Boolean(params.get("customerId")?.trim()) ||
+            Boolean(params.get("measurementNo")?.trim());
+
+        allowed = allowed || (
+            specificCustomer &&
+            (can("bookings", "view") ||
+             can("customers", "view"))
+        );
+    }
+
+    if (action === "create" || action === "edit") {
+        allowed = allowed ||
+            can("measurements", "create") ||
+            can("customers", "edit");
+    }
+
+    if (!allowed) {
+        return NextResponse.json(
+            { error: "Permission denied." },
+            { status: 403 }
+        );
+    }
+
+    return null;
+}
+
+
 export async function GET(req) {
     try {
+        const denied = await authorizeMeasurement("view", req);
+        if (denied) return denied;
+
         const { searchParams } = new URL(req.url);
         const customerId = searchParams.get("customerId");
         const measurementNo = searchParams.get("measurementNo");
@@ -10,7 +64,7 @@ export async function GET(req) {
         if (customerId) {
             const measurements = await prisma.measurement.findMany({
                 where: { customerId: parseInt(customerId) },
-                orderBy: { takenAt: "desc" },
+                orderBy: [{ takenAt: "desc" }, { id: "desc" }],
             });
             return NextResponse.json(measurements);
         }
@@ -20,7 +74,7 @@ export async function GET(req) {
                 where: {
                     customer: { measurementNo: measurementNo.trim() }
                 },
-                orderBy: { takenAt: "desc" },
+                orderBy: [{ takenAt: "desc" }, { id: "desc" }],
             });
             return NextResponse.json(measurements);
         }
@@ -39,7 +93,7 @@ export async function GET(req) {
             where.customer = {
                 OR: [
                     { name: { contains: search } },
-                    { phone: { contains: search } },
+                    ...phoneSearchConditions(search),
                     { address: { contains: search } },
                     { measurementNo: { contains: search } },
                     { fatherName: { contains: search } },
@@ -75,7 +129,7 @@ export async function GET(req) {
                         }
                     }
                 },
-                orderBy: { takenAt: "desc" },
+                orderBy: [{ takenAt: "desc" }, { id: "desc" }],
                 skip,
                 take: limitNum,
             }),
@@ -94,6 +148,9 @@ export async function GET(req) {
 
 export async function POST(req) {
     try {
+        const denied = await authorizeMeasurement("create", req);
+        if (denied) return denied;
+
         const body = await req.json();
         const {
             customerId,
@@ -179,6 +236,9 @@ export async function POST(req) {
 
 export async function PUT(req) {
     try {
+        const denied = await authorizeMeasurement("edit", req);
+        if (denied) return denied;
+
         const body = await req.json();
         const { id, ...data } = body;
 
@@ -222,6 +282,9 @@ export async function PUT(req) {
 
 export async function DELETE(req) {
     try {
+        const denied = await authorizeMeasurement("delete", req);
+        if (denied) return denied;
+
         const { searchParams } = new URL(req.url);
         const id = searchParams.get("id");
 

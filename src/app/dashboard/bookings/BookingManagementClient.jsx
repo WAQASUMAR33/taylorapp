@@ -1,4 +1,19 @@
 "use client";
+import MeasurementSyncDialog from "@/components/measurements/MeasurementSyncDialog";
+import { outdatedMeasurementItems } from "@/lib/bookingMeasurementSync.mjs";
+import { History as BookingHistoryIcon } from "lucide-react";
+
+import { getBookingHistoryChanges } from "@/lib/bookingHistoryChanges";
+
+
+import { formatMoney } from "@/lib/formatMoney.mjs";
+
+import { matchesCustomerPhone } from "@/lib/customerPhoneSearch.mjs";
+
+import { useRef as usePaymentLockRef } from "react";
+
+
+import { submitWithDrWarning } from "@/lib/submitWithDrWarning";
 
 import React, { useState, useRef, useEffect, Fragment } from "react";
 import { useSession } from "next-auth/react";
@@ -77,7 +92,18 @@ import {
     Wallet,
 } from "lucide-react";
 
+
+function activeSuitQuantity(item) {
+    return Math.max(
+        0,
+        Number(item.quantity ?? 1) -
+        Number(item.returnedQuantity ?? 0)
+    );
+}
+
+
 const BOOKING_STATUSES = [
+    { value: "CANCELLED", label: "Cancelled", color: "#dc2626" },
     { value: "PENDING", label: "Pending", color: "#f59e0b" },
     { value: "READY", label: "Ready", color: "#10b981" },
     { value: "COMPLETED", label: "Completed", color: "#059669" },
@@ -204,7 +230,7 @@ function BookingListPrint({ bookings, dateFrom, dateTo }) {
                 <tbody>
                     {bookings.map((booking, idx) => {
                         const tailorNames = (booking.staff || []).filter(s => s.role === 'TAILOR').map(s => s.customer?.name).join(', ');
-                        const totalQty = (booking.items || []).filter(i => !i.productId).reduce((s, i) => s + (parseFloat(i.quantity) || 1), 0);
+                        const totalQty = (booking.items || []).filter(i => !i.productId).reduce((s, i) => s + activeSuitQuantity(i), 0);
                         return (
                             <tr key={booking.id} style={{ backgroundColor: idx % 2 === 0 ? '#f9f9f9' : 'white' }}>
                                 <td style={{ border: '1px solid #ddd', padding: '3px 6px', fontWeight: 700, color: '#7c3aed' }}>#{booking.bookingNumber || booking.id}</td>
@@ -343,7 +369,7 @@ function CustomerBill({ booking, branch }) {
                                                 {description}
                                                 {item.quantity > 1 && (
                                                     <div style={{ fontSize: '9px', color: '#666' }}>
-                                                        {item.quantity} x Rs. {unitPr.toLocaleString()}
+                                                        {item.quantity} x Rs. {formatMoney(unitPr)}
                                                     </div>
                                                 )}
                                             </td>
@@ -351,7 +377,7 @@ function CustomerBill({ booking, branch }) {
                                                 {item.quantity || 1}
                                             </td>
                                             <td style={{ padding: '6px 0', fontSize: '10px', verticalAlign: 'top', textAlign: 'right', fontWeight: 'bold' }}>
-                                                Rs. {parseFloat(item.totalPrice || 0).toLocaleString()}
+                                                Rs. {formatMoney(parseFloat(item.totalPrice || 0))}
                                             </td>
                                         </tr>
                                     );
@@ -375,31 +401,31 @@ function CustomerBill({ booking, branch }) {
                                 <tr style={{ borderTop: '1px dashed #000' }}>
                                     <td style={{ padding: '4px 0', fontSize: '10px', fontWeight: '600' }}>Total Amount:</td>
                                     <td style={{ padding: '4px 0', fontSize: '10px', textAlign: 'right', fontWeight: 'bold' }}>
-                                        Rs. {rawTotal.toLocaleString()}
+                                        Rs. {formatMoney(rawTotal)}
                                     </td>
                                 </tr>
                                 <tr>
                                     <td style={{ padding: '4px 0', fontSize: '10px', fontWeight: '600' }}>Discount Amount:</td>
                                     <td style={{ padding: '4px 0', fontSize: '10px', textAlign: 'right', fontWeight: 'bold', color: '#dc2626' }}>
-                                        Rs. {totalDiscount.toLocaleString()}
+                                        Rs. {formatMoney(totalDiscount)}
                                     </td>
                                 </tr>
                                 <tr style={{ borderTop: '1px dotted #ccc' }}>
                                     <td style={{ padding: '4px 0', fontSize: '10px', fontWeight: '600' }}>Net Total:</td>
                                     <td style={{ padding: '4px 0', fontSize: '10px', textAlign: 'right', fontWeight: 'bold' }}>
-                                        Rs. {netTotal.toLocaleString()}
+                                        Rs. {formatMoney(netTotal)}
                                     </td>
                                 </tr>
                                 <tr>
                                     <td style={{ padding: '4px 0', fontSize: '10px', fontWeight: '600' }}>Advance Amount:</td>
                                     <td style={{ padding: '4px 0', fontSize: '10px', textAlign: 'right', color: '#059669', fontWeight: 'bold' }}>
-                                        Rs. {parseFloat(booking.advanceAmount || 0).toLocaleString()}
+                                        Rs. {formatMoney(parseFloat(booking.advanceAmount || 0))}
                                     </td>
                                 </tr>
                                 <tr style={{ borderTop: '1px dashed #000', borderBottom: '1px solid #000', fontWeight: 'bold' }}>
                                     <td style={{ padding: '6px 0', fontSize: '11px' }}>Remaining Balance:</td>
                                     <td style={{ padding: '6px 0', fontSize: '11px', textAlign: 'right', color: '#dc2626' }}>
-                                        Rs. {parseFloat(booking.remainingAmount || 0).toLocaleString()}
+                                        Rs. {formatMoney(parseFloat(booking.remainingAmount || 0))}
                                     </td>
                                 </tr>
                             </tbody>
@@ -550,7 +576,7 @@ function MergedCustomerBill({ bookings, branch }) {
                                             </div>
                                             {item.quantity > 1 && (
                                                 <div style={{ fontSize: '9px', color: '#666' }}>
-                                                    {item.quantity} x Rs. {unitPr.toLocaleString()}
+                                                    {item.quantity} x Rs. {formatMoney(unitPr)}
                                                 </div>
                                             )}
                                         </td>
@@ -558,7 +584,7 @@ function MergedCustomerBill({ bookings, branch }) {
                                             {item.quantity || 1}
                                         </td>
                                         <td style={{ padding: '6px 0', fontSize: '10px', verticalAlign: 'top', textAlign: 'right', fontWeight: 'bold' }}>
-                                            Rs. {parseFloat(item.totalPrice || 0).toLocaleString()}
+                                            Rs. {formatMoney(parseFloat(item.totalPrice || 0))}
                                         </td>
                                     </tr>
                                 );
@@ -583,31 +609,31 @@ function MergedCustomerBill({ bookings, branch }) {
                                 <tr style={{ borderTop: '1px dashed #000' }}>
                                     <td style={{ padding: '4px 0', fontSize: '10px', fontWeight: '600' }}>Total Amount:</td>
                                     <td style={{ padding: '4px 0', fontSize: '10px', textAlign: 'right', fontWeight: 'bold' }}>
-                                        Rs. {rawTotal.toLocaleString()}
+                                        Rs. {formatMoney(rawTotal)}
                                     </td>
                                 </tr>
                                 <tr>
                                     <td style={{ padding: '4px 0', fontSize: '10px', fontWeight: '600' }}>Discount Amount:</td>
                                     <td style={{ padding: '4px 0', fontSize: '10px', textAlign: 'right', fontWeight: 'bold', color: '#dc2626' }}>
-                                        Rs. {totalDiscount.toLocaleString()}
+                                        Rs. {formatMoney(totalDiscount)}
                                     </td>
                                 </tr>
                                 <tr style={{ borderTop: '1px dotted #ccc' }}>
                                     <td style={{ padding: '4px 0', fontSize: '10px', fontWeight: '600' }}>Net Total:</td>
                                     <td style={{ padding: '4px 0', fontSize: '10px', textAlign: 'right', fontWeight: 'bold' }}>
-                                        Rs. {netTotal.toLocaleString()}
+                                        Rs. {formatMoney(netTotal)}
                                     </td>
                                 </tr>
                                 <tr>
                                     <td style={{ padding: '4px 0', fontSize: '10px', fontWeight: '600' }}>Advance Amount:</td>
                                     <td style={{ padding: '4px 0', fontSize: '10px', textAlign: 'right', color: '#059669', fontWeight: 'bold' }}>
-                                        Rs. {advanceAmount.toLocaleString()}
+                                        Rs. {formatMoney(advanceAmount)}
                                     </td>
                                 </tr>
                                 <tr style={{ borderTop: '1px dashed #000', borderBottom: '1px solid #000', fontWeight: 'bold' }}>
                                     <td style={{ padding: '6px 0', fontSize: '11px' }}>Remaining Balance:</td>
                                     <td style={{ padding: '6px 0', fontSize: '11px', textAlign: 'right', color: '#dc2626' }}>
-                                        Rs. {remainingAmount.toLocaleString()}
+                                        Rs. {formatMoney(remainingAmount)}
                                     </td>
                                 </tr>
                             </tbody>
@@ -668,7 +694,7 @@ function TailorTicket({ booking, measurements, branch }) {
     };
 
     const stitchingItems = (booking.items || []).filter(item => !item.productId);
-    const totalSuitsQty = stitchingItems.reduce((sum, item) => sum + (parseFloat(item.quantity) || 1), 0);
+    const totalSuitsQty = stitchingItems.reduce((sum, item) => sum + activeSuitQuantity(item), 0);
     const itemsToRender = stitchingItems.length > 0 
         ? stitchingItems.slice(0, 1) 
         : (booking.items && booking.items.length > 0 ? [booking.items[0]] : [{}]);
@@ -736,12 +762,7 @@ function TailorTicket({ booking, measurements, branch }) {
             {/* Measurements & Notes Grid */}
             {itemsToRender.map((item, idx) => {
                 const isWskot = item?.stitchingType === "WAISTCOAT" || (!item?.qameez_lambai && item?.wskot_lambai);
-                const activeMeas = (measurements && (!measurements.customerId || measurements.customerId === booking.customerId))
-                    ? measurements
-                    : (booking.customer?.measurements?.[0]?.customerId === booking.customerId ? booking.customer.measurements[0] : null);
-                const src = (activeMeas && Object.keys(activeMeas).length > 0)
-                    ? { ...activeMeas, ...Object.fromEntries(Object.entries(item || {}).filter(([_, v]) => v != null && v !== '')) }
-                    : (item || {});
+                const src = item || {};
 
                 const rightRows = isWskot ? [
                     ['واسکٹ لمبائی', src?.wskot_lambai || ''],
@@ -770,7 +791,7 @@ function TailorTicket({ booking, measurements, branch }) {
                 ];
 
                 const options = getStitchingBoxes(item);
-                const measNotes = activeMeas?.notes?.trim() || '';
+                const measNotes = '';
                 const itemNotes = item?.itemNote?.trim() || '';
                 const displayNotes = [measNotes, itemNotes && itemNotes !== measNotes ? itemNotes : null].filter(Boolean).join('\n\n');
 
@@ -895,16 +916,32 @@ export default function BookingManagementClient({ initialBookings, customers, pr
     const { data: session } = useSession();
     const isAdmin = String(session?.user?.role || "").trim().toUpperCase() === "ADMIN" || Boolean(session?.user?.isAdmin);
     const userRole = String(session?.user?.role || "").trim().toUpperCase();
-    const isCashier = userRole === "CASHIER" || Boolean(checkPermission(session, "bookings", "receive_cash"));
-    const canMakeBooking = (isAdmin || userRole === "STAFF" || userRole === "MANAGER" || (!isCashier && checkPermission(session, "bookings", "create"))) && !isCashier;
+    const isCashier = userRole === "CASHIER";
+    const canMakeBooking = isAdmin || userRole === "STAFF" || userRole === "MANAGER" || userRole === "CASHIER" || checkPermission(session, "bookings", "create");
     const canViewCashierQueues = isCashier || isAdmin;
+    const canReceivePayment = isAdmin || isCashier || Boolean(checkPermission(session, "bookings", "receive_cash"));
     const canView = isAdmin || checkPermission(session, "bookings", "view") || isCashier;
     const canCreate = canMakeBooking;
+    const canRefreshMeasurements = isAdmin ||
+        checkPermission(session, "measurements", "edit") ||
+        checkPermission(session, "measurements", "create") ||
+        checkPermission(session, "customers", "edit");
+
     const canEdit = isAdmin || checkPermission(session, "bookings", "edit");
     const canDelete = isAdmin || checkPermission(session, "bookings", "delete");
     const stitchingOptions = initialStitchingOptions || [];
 
     const [branchList, setBranchList] = useState(branches || []);
+    const [showNewBookingBranchDialog, setShowNewBookingBranchDialog] = useState(false);
+    const [measurementRefreshBooking, setMeasurementRefreshBooking] = useState(null);
+    const [editingMeasurementSource, setEditingMeasurementSource] = useState(null);
+
+    const hasOutdatedMeasurements = booking =>
+        outdatedMeasurementItems(
+            booking,
+            booking?.customer?.measurements?.[0]
+        ).length > 0;
+    const pendingNewBookingCustomer = React.useRef(null);
 
     React.useEffect(() => {
         fetch('/api/branches')
@@ -936,11 +973,12 @@ export default function BookingManagementClient({ initialBookings, customers, pr
     }, [session?.user?.branchId]);
 
     const isBookingClosedAndPaid = (booking) => {
-        if (!booking) return false;
+        if (!booking || isAdmin) return false;
+        if (["PAID", "TRANSFERRED_TO_LEDGER"].includes(booking.status)) return true;
         const items = booking.items || [];
         const stitchItems = items.filter(i => !i.productId);
-        const totalSuitQty = stitchItems.reduce((s, i) => s + (parseFloat(i.quantity) || 1), 0);
-        const deliveredQty = stitchItems.filter(i => i.itemStatus === "DELIVERED").reduce((s, i) => s + (parseFloat(i.quantity) || 1), 0);
+        const totalSuitQty = stitchItems.reduce((s, i) => s + activeSuitQuantity(i), 0);
+        const deliveredQty = stitchItems.filter(i => i.itemStatus === "DELIVERED").reduce((s, i) => s + activeSuitQuantity(i), 0);
         const remainingSuitQty = Math.max(0, totalSuitQty - deliveredQty);
 
         const areAllItemsDelivered = stitchItems.length === 0 || remainingSuitQty === 0;
@@ -986,7 +1024,7 @@ export default function BookingManagementClient({ initialBookings, customers, pr
         if (!c) return false;
         const matchName = !customerSearchFilters.name || (c.name || "").toLowerCase().includes(customerSearchFilters.name.toLowerCase());
         const matchFather = !customerSearchFilters.fatherName || (c.fatherName || "").toLowerCase().includes(customerSearchFilters.fatherName.toLowerCase());
-        const matchPhone = !customerSearchFilters.phone || (c.phone || "").toLowerCase().includes(customerSearchFilters.phone.toLowerCase());
+        const matchPhone = !customerSearchFilters.phone || matchesCustomerPhone(c.phone, customerSearchFilters.phone);
         const matchAddress = !customerSearchFilters.address || (c.address || "").toLowerCase().includes(customerSearchFilters.address.toLowerCase());
         const matchMeas = !customerSearchFilters.measurementNo || (c.measurementNo || "").toLowerCase().includes(customerSearchFilters.measurementNo.toLowerCase());
         return matchName && matchFather && matchPhone && matchAddress && matchMeas;
@@ -1064,7 +1102,7 @@ export default function BookingManagementClient({ initialBookings, customers, pr
         if (!c) return false;
         const matchName = !billingSearchFilters.name || (c.name || "").toLowerCase().includes(billingSearchFilters.name.toLowerCase());
         const matchFather = !billingSearchFilters.fatherName || (c.fatherName || "").toLowerCase().includes(billingSearchFilters.fatherName.toLowerCase());
-        const matchPhone = !billingSearchFilters.phone || (c.phone || "").toLowerCase().includes(billingSearchFilters.phone.toLowerCase());
+        const matchPhone = !billingSearchFilters.phone || matchesCustomerPhone(c.phone, billingSearchFilters.phone);
         const matchAddress = !billingSearchFilters.address || (c.address || "").toLowerCase().includes(billingSearchFilters.address.toLowerCase());
         const matchMeas = !billingSearchFilters.measurementNo || (c.measurementNo || "").toLowerCase().includes(billingSearchFilters.measurementNo.toLowerCase());
         return matchName && matchFather && matchPhone && matchAddress && matchMeas;
@@ -1141,6 +1179,7 @@ export default function BookingManagementClient({ initialBookings, customers, pr
     const [transferNote, setTransferNote] = useState("");
     const [transferring, setTransferring] = useState(false);
     const [paying, setPaying] = useState(false);
+    const paymentSubmitLock = usePaymentLockRef(false);
 
     // Cashier Confirmation Modal State (Step 2)
     const [confirmBooking, setConfirmBooking] = useState(null);
@@ -1176,6 +1215,68 @@ export default function BookingManagementClient({ initialBookings, customers, pr
         setConfirmError("");
     };
 
+    const handleDenyBooking = async () => {
+        if (!confirmBooking || confirming) return;
+
+        const reason = window.prompt(
+            "Enter the reason for denying booking #" +
+            confirmBooking.bookingNumber
+        );
+
+        if (reason === null) return;
+
+        if (!reason.trim()) {
+            setConfirmError("Denial reason is required.");
+            return;
+        }
+
+        if (!window.confirm(
+            "Permanently deny this booking? " +
+            "Only the cashier denial record will remain."
+        )) return;
+
+        setConfirming(true);
+        setConfirmError("");
+
+        try {
+            const response = await fetch("/api/bookings/deny", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    bookingId: confirmBooking.id,
+                    reason: reason.trim()
+                })
+            });
+
+            const data = await response.json();
+
+            if (!response.ok) {
+                throw new Error(data.error || "Failed to deny booking");
+            }
+
+            setSuccessMessage(
+                "Booking #" + confirmBooking.bookingNumber +
+                " denied successfully."
+            );
+
+            setConfirmBooking(null);
+
+            await loadBookingsData(
+                filterDateFrom,
+                filterDateTo,
+                searchQuery,
+                filterDeliveryFrom,
+                filterDeliveryTo,
+                filterCustomerId
+            );
+
+        } catch (err) {
+            setConfirmError(err.message);
+        } finally {
+            setConfirming(false);
+        }
+    };
+
     const handleConfirmSubmit = async () => {
         if (!confirmBooking) return;
         setConfirming(true);
@@ -1185,7 +1286,7 @@ export default function BookingManagementClient({ initialBookings, customers, pr
             const adv = parseFloat(confirmAdvanceAmount || 0);
             const total = parseFloat(confirmBooking.totalAmount || 0);
             if (adv > total) {
-                throw new Error(`Advance amount (Rs. ${adv.toLocaleString()}) cannot exceed total bill (Rs. ${total.toLocaleString()})`);
+                throw new Error(`Advance amount (Rs. ${formatMoney(adv)}) cannot exceed total bill (Rs. ${formatMoney(total)})`);
             }
 
             if (confirmPaymentMethod === "BANK" && !confirmBankId) {
@@ -1202,7 +1303,7 @@ export default function BookingManagementClient({ initialBookings, customers, pr
                 }
             }
 
-            const response = await fetch("/api/bookings/confirm", {
+            const response = await submitWithDrWarning("/api/bookings/confirm", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -1221,7 +1322,7 @@ export default function BookingManagementClient({ initialBookings, customers, pr
                 throw new Error(data.error || "Failed to confirm booking");
             }
 
-            setSuccessMessage(`Booking #${confirmBooking.bookingNumber} confirmed and advance of Rs. ${adv.toLocaleString()} recorded successfully!`);
+            setSuccessMessage(`Booking #${confirmBooking.bookingNumber} confirmed and advance of Rs. ${formatMoney(adv)} recorded successfully!`);
             setConfirmBooking(null);
             await loadBookingsData(filterDateFrom, filterDateTo, searchQuery, filterDeliveryFrom, filterDeliveryTo, filterCustomerId);
         } catch (err) {
@@ -1262,6 +1363,10 @@ export default function BookingManagementClient({ initialBookings, customers, pr
     };
 
     const handleOpenPayDialog = (booking) => {
+        if (["CANCELLED", "RETURNED"].includes(booking.status)) {
+            alert("This booking is cancelled or returned.");
+            return;
+        }
         setPayBooking(booking);
         setSelectedBookingIds([booking.id]);
         setActiveItemBookingId(booking.id);
@@ -1288,7 +1393,7 @@ export default function BookingManagementClient({ initialBookings, customers, pr
         const initialDel = {};
         (booking.items || []).forEach(item => {
             if (item.itemStatus !== "DELIVERED") {
-                initialDel[item.id] = parseFloat(item.quantity) || 1;
+                initialDel[item.id] = activeSuitQuantity(item);
             }
         });
         setPayDeliverQuantities(initialDel);
@@ -1333,7 +1438,7 @@ export default function BookingManagementClient({ initialBookings, customers, pr
                     unpaidList.forEach(b => {
                         (b.items || []).forEach(item => {
                             if (item.itemStatus !== "DELIVERED") {
-                                openDel[item.id] = parseFloat(item.quantity) || 1;
+                                openDel[item.id] = activeSuitQuantity(item);
                             }
                         });
                     });
@@ -1357,6 +1462,10 @@ export default function BookingManagementClient({ initialBookings, customers, pr
     const [checkoutCashReceived, setCheckoutCashReceived] = useState("");
 
     const handleOpenCheckout = (booking) => {
+        if (["CANCELLED", "RETURNED"].includes(booking.status)) {
+            alert("This booking is cancelled or returned.");
+            return;
+        }
         setCheckoutBooking(booking);
         setCheckoutStep(1);
         setCheckoutDiscount("");
@@ -1366,7 +1475,7 @@ export default function BookingManagementClient({ initialBookings, customers, pr
         const initialQuants = {};
         (booking.items || []).forEach(item => {
             if (item.itemStatus !== "DELIVERED") {
-                initialQuants[item.id] = parseFloat(item.quantity) || 1;
+                initialQuants[item.id] = activeSuitQuantity(item);
             }
         });
         setCheckoutQuantities(initialQuants);
@@ -1374,7 +1483,8 @@ export default function BookingManagementClient({ initialBookings, customers, pr
     };
 
     const handleCheckoutSubmit = async () => {
-        if (!checkoutBooking) return;
+        if (!checkoutBooking || paymentSubmitLock.current) return;
+        paymentSubmitLock.current = true;
         setPaying(true);
         setError("");
         try {
@@ -1383,7 +1493,7 @@ export default function BookingManagementClient({ initialBookings, customers, pr
                 quantityToDeliver: parseFloat(qty) || 0
             }));
 
-            const response = await fetch("/api/bookings/checkout", {
+            const response = await submitWithDrWarning("/api/bookings/checkout", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -1401,17 +1511,22 @@ export default function BookingManagementClient({ initialBookings, customers, pr
 
             await loadBookingsData(filterDateFrom, filterDateTo, searchQuery, filterDeliveryFrom, filterDeliveryTo, filterCustomerId);
 
-            setSuccessMessage("Checkout processed successfully!");
+            const checkoutResult = await response.json();
+            setSuccessMessage(checkoutResult.pending
+                ? "Payment submitted for cashier approval. Delivery updated."
+                : "Checkout processed successfully!");
             setCheckoutOpen(false);
         } catch (err) {
             setError(err.message);
         } finally {
+            paymentSubmitLock.current = false;
             setPaying(false);
         }
     };
 
     const handlePaySubmit = async () => {
-        if (!payBooking) return;
+        if (!payBooking || paymentSubmitLock.current) return;
+        paymentSubmitLock.current = true;
         setPaying(true);
         setError("");
         try {
@@ -1444,7 +1559,7 @@ export default function BookingManagementClient({ initialBookings, customers, pr
                     itemId: item.id,
                     deliverNowQty: payDeliverQuantities[item.id] !== undefined
                         ? parseFloat(payDeliverQuantities[item.id]) || 0
-                        : (item.itemStatus === "DELIVERED" ? 0 : (parseFloat(item.quantity) || 1))
+                        : (item.itemStatus === "DELIVERED" ? 0 : activeSuitQuantity(item))
                 }));
 
                 return {
@@ -1457,7 +1572,7 @@ export default function BookingManagementClient({ initialBookings, customers, pr
 
             const allItemsDelivery = bookingAllocations.flatMap(a => a.itemsDelivery);
 
-            const res = await fetch("/api/bookings/pay", {
+            const res = await submitWithDrWarning("/api/bookings/pay", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -1480,11 +1595,15 @@ export default function BookingManagementClient({ initialBookings, customers, pr
             // Refresh bookings
             await loadBookingsData(filterDateFrom, filterDateTo, searchQuery, filterDeliveryFrom, filterDeliveryTo, filterCustomerId);
 
-            setSuccessMessage("Updated successfully!");
+            const paymentResult = await res.json();
+            setSuccessMessage(paymentResult.pending
+                ? "Payment submitted for cashier approval."
+                : "Updated successfully!");
             setPayDialogOpen(false);
         } catch (err) {
             setError(err.message);
         } finally {
+            paymentSubmitLock.current = false;
             setPaying(false);
         }
     };
@@ -1536,14 +1655,23 @@ export default function BookingManagementClient({ initialBookings, customers, pr
                 })
             });
 
+            const data = await res.json();
+
             if (!res.ok) {
-                const data = await res.json();
                 throw new Error(data.error || "Failed to transfer balance");
             }
 
             await loadBookingsData(filterDateFrom, filterDateTo, searchQuery, filterDeliveryFrom, filterDeliveryTo, filterCustomerId);
 
-            setSuccessMessage(`Successfully transferred Rs. ${tAmt.toLocaleString()} to ${transferTargetCustomer.name}'s account!`);
+            if (data.pendingApproval) {
+                setSuccessMessage(
+                    `Balance transfer of Rs. ${formatMoney(tAmt)} to ${transferTargetCustomer.name} submitted for cashier approval. Any selected deliveries have been recorded.`
+                );
+            } else {
+                setSuccessMessage(
+                    `Successfully transferred Rs. ${formatMoney(tAmt)} to ${transferTargetCustomer.name}'s account!`
+                );
+            }
             setPayDialogOpen(false);
         } catch (err) {
             setError(err.message);
@@ -1556,6 +1684,9 @@ export default function BookingManagementClient({ initialBookings, customers, pr
     const [viewOpen, setViewOpen] = useState(false);
     const [selectedBooking, setSelectedBooking] = useState(null);
     const [editingBookingId, setEditingBookingId] = useState(null);
+    const [editingBookingVersion, setEditingBookingVersion] = useState(null);
+    const [originalBill, setOriginalBill] = useState(null);
+
     const [printBooking, setPrintBooking] = useState(null);
     const [printType, setPrintType] = useState("BILL"); // 'BILL' or 'STITCHING'
     const [printDialogOpen, setPrintDialogOpen] = useState(false);
@@ -1576,13 +1707,13 @@ export default function BookingManagementClient({ initialBookings, customers, pr
         const dateTo = filterDateTo || filterDeliveryTo || null;
 
         const totalSuitsSum = bookings.reduce((sum, booking) => {
-            const qty = (booking.items || []).filter(i => !i.productId).reduce((s, i) => s + (parseFloat(i.quantity) || 1), 0);
+            const qty = (booking.items || []).filter(i => !i.productId).reduce((s, i) => s + activeSuitQuantity(i), 0);
             return sum + qty;
         }, 0);
 
         const rowsHtml = bookings.map((booking, idx) => {
             const tailorNames = (booking.staff || []).filter(s => s.role === 'TAILOR').map(s => s.customer?.name).join(', ');
-            const totalQty = (booking.items || []).filter(i => !i.productId).reduce((s, i) => s + (parseFloat(i.quantity) || 1), 0);
+            const totalQty = (booking.items || []).filter(i => !i.productId).reduce((s, i) => s + activeSuitQuantity(i), 0);
             const branchName = booking.branch?.name || (branches.find(b => b.id === booking.branchId)?.name) || 'Main Branch';
             const bg = idx % 2 === 0 ? '#f9f9f9' : '#ffffff';
             return `<tr style="background:${bg}">
@@ -1724,7 +1855,7 @@ ${periodHtml}
 
     const applyMeasurementToItem = (item, measurement) => ({
         ...item,
-        ...Object.fromEntries(MEASUREMENT_KEYS.map(k => [k, measurement?.[k] ?? item[k] ?? ""])),
+        ...Object.fromEntries(MEASUREMENT_KEYS.map(k => [k, measurement?.[k] ?? ""])),
         itemNote: item.itemNote || measurement?.notes || "",
     });
 
@@ -1810,16 +1941,11 @@ ${periodHtml}
                 return boxes;
             };
 
-            const totalSuitsQty = stitchingItems.reduce((sum, item) => sum + (parseFloat(item.quantity) || 1), 0);
+            const totalSuitsQty = stitchingItems.reduce((sum, item) => sum + activeSuitQuantity(item), 0);
 
             const itemsHtml = itemsToRender.map((item, idx) => {
                 const isWskot = item?.stitchingType === "WAISTCOAT" || (!item?.qameez_lambai && item?.wskot_lambai);
-                const activeMeas = (meas && (!meas.customerId || meas.customerId === booking.customerId))
-                    ? meas
-                    : (booking.customer?.measurements?.[0]?.customerId === booking.customerId ? booking.customer.measurements[0] : null);
-                const src = (activeMeas && Object.keys(activeMeas).length > 0)
-                    ? { ...activeMeas, ...Object.fromEntries(Object.entries(item || {}).filter(([_, v]) => v != null && v !== '')) }
-                    : (item || {});
+                const src = item || {};
 
                 const rightFields = isWskot ? [
                     ['واسکٹ لمبائی', src?.wskot_lambai],
@@ -1855,7 +1981,7 @@ ${periodHtml}
                 const options = getStitchingBoxes(item);
                 const boxesHtml = options.map(val => `<div class="sbox">${val}</div>`).join('');
 
-                const measNotes = activeMeas?.notes?.trim() || '';
+                const measNotes = '';
                 const itemNotes = item?.itemNote?.trim() || '';
                 const displayNotes = [measNotes, itemNotes && itemNotes !== measNotes ? itemNotes : null].filter(Boolean).join('\n\n');
 
@@ -2029,7 +2155,7 @@ ${allBookingsHtml}
         win.document.close();
     };
 
-    const openCustomerBillWindow = (bookingOrBookings, isMerged = false) => {
+    const openCustomerBillWindow = (bookingOrBookings, isMerged = false, printWindow = null) => {
         const rawList = Array.isArray(bookingOrBookings) ? bookingOrBookings : [bookingOrBookings];
         const bookingList = rawList.filter(Boolean);
         if (bookingList.length === 0) return;
@@ -2072,12 +2198,16 @@ ${allBookingsHtml}
             const bMatched = currentBranches.find(b => String(b.id) === String(bBranchId));
             const currentBranchNotes = bMatched?.notes || booking.branch?.notes || branchNotes || "";
             const billingCust = booking.billingCustomer || booking.customer;
-            const stitchItems = (booking.items || []).filter(item => (item.selectedOptions || []).length > 0);
-            const prodItems = (booking.items || []).filter(item => (item.selectedOptions || []).length === 0 && item.productId);
+            const stitchItems = (booking.items || []).filter(item => !item.productId);
+            const prodItems = (booking.items || []).filter(item => item.productId);
             const allItems = [...stitchItems, ...prodItems];
 
             const itemsHtml = allItems.map((item) => {
-                const isStitch = (item.selectedOptions || []).length > 0;
+                const returnedQty = Number(item.returnedQuantity || 0);
+                const activeQty = activeSuitQuantity(item);
+                const fullyReturned = returnedQty > 0 && activeQty === 0;
+                const returnValue = booking.invoiceReturns?.returnedItems?.[item.id]?.value;
+                const isStitch = !item.productId;
                 const unitPr = isStitch
                     ? (item.quantity > 1 ? parseFloat(item.totalPrice || 0) / item.quantity : parseFloat(item.totalPrice || 0))
                     : parseFloat(item.unitPrice || 0);
@@ -2092,13 +2222,30 @@ ${allBookingsHtml}
                     <tr style="border-bottom: 1px dotted #ccc;">
                         <td style="padding: 4px 0; font-size: 9.5px; vertical-align: top; line-height: 1.3;">
                             ${desc}
-                            ${item.quantity > 1 ? `<div style="font-size: 8.5px; color: #555;">${item.quantity} x Rs. ${unitPr.toLocaleString()}</div>` : ''}
+                            ${returnedQty > 0 ? `
+                                <div style="color:#dc2626;font-size:10px;font-weight:800;">
+                                    ${item.productId ? "RETURNED" : "CANCELLED"}: ${returnedQty}
+                                </div>
+                                ${returnValue != null ? `
+                                    <div style="color:#dc2626;font-size:9px;">
+                                        Deduction: Rs. ${formatMoney(returnValue)}
+                                    </div>
+                                ` : ''}
+                            ` : ''}
+                            ${item.quantity > 1 ? `<div style="font-size: 8.5px; color: #555;">${item.quantity} x Rs. ${formatMoney(unitPr)}</div>` : ''}
                         </td>
                         <td style="padding: 4px 0; font-size: 9.5px; vertical-align: top; text-align: center;">
-                            ${item.quantity || 1}
+                            ${activeQty}
                         </td>
                         <td style="padding: 4px 0; font-size: 9.5px; vertical-align: top; text-align: right; font-weight: bold;">
-                            Rs. ${parseFloat(item.totalPrice || 0).toLocaleString()}
+                            <span style="${fullyReturned
+                                ? 'color:#dc2626;text-decoration:line-through;'
+                                : ''}">
+                                Rs. ${formatMoney(parseFloat(item.totalPrice || 0))}
+                            </span>
+                            ${returnedQty > 0 && !fullyReturned
+                                ? '<div style="font-size:8px;">Original line value</div>'
+                                : ''}
                         </td>
                     </tr>
                 `;
@@ -2106,14 +2253,46 @@ ${allBookingsHtml}
 
             const totalDiscount = (booking.items || []).reduce((sum, item) => sum + parseFloat(item.discount || 0), 0);
             const netTotal = parseFloat(booking.totalAmount || 0);
-            const rawTotal = netTotal + totalDiscount;
+            const returnedValue = booking.invoiceReturns?.returnedValue || 0;
+            const refundedCash = booking.invoiceReturns?.refundedCash;
+            const hasReturns = Boolean(booking.invoiceReturns?.count);
+            const rawTotal = netTotal + totalDiscount + returnedValue;
             const advanceAmount = parseFloat(booking.advanceAmount || 0);
             const remainingAmount = parseFloat(booking.remainingAmount || 0);
 
             return `
                 <div class="receipt-page">
-                    <div class="receipt">
+                    <div class="receipt" style="position: relative;">
+                        ${["CANCELLED", "RETURNED"].includes(booking.status) ? `
+                            <div style="
+                                position: absolute;
+                                top: 45%;
+                                left: 50%;
+                                transform: translate(-50%, -50%) rotate(-35deg);
+                                border: 3px solid #dc2626;
+                                border-radius: 5px;
+                                padding: 6px 10px;
+                                color: #dc2626;
+                                font-size: 30px;
+                                font-weight: 900;
+                                letter-spacing: 2px;
+                                opacity: 0.35;
+                                white-space: nowrap;
+                                pointer-events: none;
+                                z-index: 100;
+                                -webkit-print-color-adjust: exact;
+                                print-color-adjust: exact;
+                            ">${booking.status}</div>
+                        ` : ''}
                         ${renderHeader("CUSTOMER BILL / INVOICE")}
+                        ${["CANCELLED", "RETURNED"].includes(booking.status) ? `
+                            <div style="text-align:center; color:#dc2626;
+                                font-size:13px; font-weight:900;
+                                border:2px solid #dc2626;
+                                padding:4px; margin:6px 0;">
+                                BOOKING ${booking.status}
+                            </div>
+                        ` : ''}
                         <div style="font-size: 9.5px; line-height: 1.4; margin-bottom: 6px;">
                             <table style="width: 100%; border-collapse: collapse;">
                                 <tbody>
@@ -2188,23 +2367,45 @@ ${allBookingsHtml}
                                 <tbody>
                                     <tr style="border-top: 1px dashed #000;">
                                         <td style="padding: 3px 0; font-size: 9.5px; font-weight: 600;">Total Amount:</td>
-                                        <td style="padding: 3px 0; font-size: 9.5px; text-align: right; font-weight: bold;">Rs. ${rawTotal.toLocaleString()}</td>
+                                        <td style="padding: 3px 0; font-size: 9.5px; text-align: right; font-weight: bold;">Rs. ${formatMoney(rawTotal)}</td>
                                     </tr>
                                     <tr>
                                         <td style="padding: 3px 0; font-size: 9.5px; font-weight: 600;">Discount Amount:</td>
-                                        <td style="padding: 3px 0; font-size: 9.5px; text-align: right; font-weight: bold; color: #dc2626;">Rs. ${totalDiscount.toLocaleString()}</td>
+                                        <td style="padding: 3px 0; font-size: 9.5px; text-align: right; font-weight: bold; color: #dc2626;">Rs. ${formatMoney(totalDiscount)}</td>
                                     </tr>
-                                    <tr style="border-top: 1px dotted #ccc;">
-                                        <td style="padding: 3px 0; font-size: 9.5px; font-weight: 600;">Net Total:</td>
-                                        <td style="padding: 3px 0; font-size: 9.5px; text-align: right; font-weight: bold;">Rs. ${netTotal.toLocaleString()}</td>
+                                    ${hasReturns ? `
+                                    <tr>
+                                        <td style="font-size:10px;color:#dc2626;font-weight:bold;">
+                                            Return Deduction:
+                                        </td>
+                                        <td style="font-size:10px;text-align:right;color:#dc2626;font-weight:bold;">
+                                            - Rs. ${formatMoney(returnedValue)}
+                                        </td>
+                                    </tr>
+                                ` : ''}
+                                <tr style="border-top: 1px dotted #ccc;">
+                                        <td style="padding: 3px 0; font-size: 9.5px; font-weight: 600;">${hasReturns ? "Revised Bill:" : "Net Total:"}</td>
+                                        <td style="padding: 3px 0; font-size: 9.5px; text-align: right; font-weight: bold;">Rs. ${formatMoney(netTotal)}</td>
                                     </tr>
                                     <tr>
-                                        <td style="padding: 3px 0; font-size: 9.5px; font-weight: 600;">Advance Amount:</td>
-                                        <td style="padding: 3px 0; font-size: 9.5px; text-align: right; font-weight: bold; color: #059669;">Rs. ${advanceAmount.toLocaleString()}</td>
+                                        <td style="padding: 3px 0; font-size: 9.5px; font-weight: 600;">${hasReturns ? "Net Payment Applied:" : "Advance Amount:"}</td>
+                                        <td style="padding: 3px 0; font-size: 9.5px; text-align: right; font-weight: bold; color: #059669;">Rs. ${formatMoney(advanceAmount)}</td>
                                     </tr>
-                                    <tr style="border-top: 1px dashed #000; border-bottom: 1px solid #000; font-weight: bold;">
+                                    ${hasReturns ? `
+                                    <tr>
+                                        <td style="font-size:10px;color:#dc2626;font-weight:bold;">
+                                            Cash Refunded:
+                                        </td>
+                                        <td style="font-size:10px;text-align:right;color:#dc2626;font-weight:bold;">
+                                            ${refundedCash == null
+                                                ? "Not recorded"
+                                                : `Rs. ${formatMoney(refundedCash)}`}
+                                        </td>
+                                    </tr>
+                                ` : ''}
+                                <tr style="border-top: 1px dashed #000; border-bottom: 1px solid #000; font-weight: bold;">
                                         <td style="padding: 5px 0; font-size: 10.5px;">Remaining Balance:</td>
-                                        <td style="padding: 5px 0; font-size: 10.5px; text-align: right; color: #dc2626;">Rs. ${remainingAmount.toLocaleString()}</td>
+                                        <td style="padding: 5px 0; font-size: 10.5px; text-align: right; color: #dc2626;">Rs. ${formatMoney(remainingAmount)}</td>
                                     </tr>
                                 </tbody>
                             </table>
@@ -2244,16 +2445,31 @@ ${allBookingsHtml}
             const totalDiscount = sortedBookings.reduce((sum, b) => {
                 return sum + (b.items || []).reduce((s, item) => s + parseFloat(item.discount || 0), 0);
             }, 0);
-            const rawTotal = totalAmount + totalDiscount;
+            const returnedValue = sortedBookings.reduce(
+                (sum, b) => sum + (b.invoiceReturns?.returnedValue || 0), 0
+            );
+            const hasReturns = sortedBookings.some(
+                b => b.invoiceReturns?.count
+            );
+            const refundedCash = sortedBookings.some(
+                b => b.invoiceReturns?.refundedCash == null
+            ) ? null : sortedBookings.reduce(
+                (sum, b) => sum + b.invoiceReturns.refundedCash, 0
+            );
+            const rawTotal = totalAmount + totalDiscount + returnedValue;
             const notesList = sortedBookings.filter(b => b.notes).map(b => `[#${b.bookingNumber || b.id}]: ${b.notes}`);
 
             const itemsRowsHtml = sortedBookings.map((b) => {
-                const stitchItems = (b.items || []).filter(item => (item.selectedOptions || []).length > 0);
-                const prodItems = (b.items || []).filter(item => (item.selectedOptions || []).length === 0 && item.productId);
+                const stitchItems = (b.items || []).filter(item => !item.productId);
+                const prodItems = (b.items || []).filter(item => item.productId);
                 const allItems = [...stitchItems, ...prodItems];
 
                 return allItems.map((item) => {
-                    const isStitch = (item.selectedOptions || []).length > 0;
+                    const returnedQty = Number(item.returnedQuantity || 0);
+                const activeQty = activeSuitQuantity(item);
+                const fullyReturned = returnedQty > 0 && activeQty === 0;
+                const returnValue = b.invoiceReturns?.returnedItems?.[item.id]?.value;
+                const isStitch = !item.productId;
                     const unitPr = isStitch
                         ? (item.quantity > 1 ? parseFloat(item.totalPrice || 0) / item.quantity : parseFloat(item.totalPrice || 0))
                         : parseFloat(item.unitPrice || 0);
@@ -2268,12 +2484,29 @@ ${allBookingsHtml}
                         <tr style="border-bottom: 1px dotted #ddd;">
                             <td style="padding: 4px 0; font-size: 9.5px; vertical-align: top; line-height: 1.3;">
                                 ${desc}
+                            ${returnedQty > 0 ? `
+                                <div style="color:#dc2626;font-size:10px;font-weight:800;">
+                                    ${item.productId ? "RETURNED" : "CANCELLED"}: ${returnedQty}
+                                </div>
+                                ${returnValue != null ? `
+                                    <div style="color:#dc2626;font-size:9px;">
+                                        Deduction: Rs. ${formatMoney(returnValue)}
+                                    </div>
+                                ` : ''}
+                            ` : ''}
                                 <div style="font-size: 8.5px; color: #7c3aed; font-weight: 600;">Bill: #${b.bookingNumber || b.id}</div>
-                                ${item.quantity > 1 ? `<div style="font-size: 8.5px; color: #555;">${item.quantity} x Rs. ${unitPr.toLocaleString()}</div>` : ''}
+                                ${item.quantity > 1 ? `<div style="font-size: 8.5px; color: #555;">${item.quantity} x Rs. ${formatMoney(unitPr)}</div>` : ''}
                             </td>
-                            <td style="padding: 4px 0; font-size: 9.5px; vertical-align: top; text-align: center;">${item.quantity || 1}</td>
+                            <td style="padding: 4px 0; font-size: 9.5px; vertical-align: top; text-align: center;">${activeQty}</td>
                             <td style="padding: 4px 0; font-size: 9.5px; vertical-align: top; text-align: right; font-weight: bold;">
-                                Rs. ${parseFloat(item.totalPrice || 0).toLocaleString()}
+                                <span style="${fullyReturned
+                                ? 'color:#dc2626;text-decoration:line-through;'
+                                : ''}">
+                                Rs. ${formatMoney(parseFloat(item.totalPrice || 0))}
+                            </span>
+                            ${returnedQty > 0 && !fullyReturned
+                                ? '<div style="font-size:8px;">Original line value</div>'
+                                : ''}
                             </td>
                         </tr>
                     `;
@@ -2333,23 +2566,45 @@ ${allBookingsHtml}
                                 <tbody>
                                     <tr style="border-top: 1px dashed #000;">
                                         <td style="padding: 3px 0; font-size: 9.5px; font-weight: 600;">Total Amount:</td>
-                                        <td style="padding: 3px 0; font-size: 9.5px; text-align: right; font-weight: bold;">Rs. ${rawTotal.toLocaleString()}</td>
+                                        <td style="padding: 3px 0; font-size: 9.5px; text-align: right; font-weight: bold;">Rs. ${formatMoney(rawTotal)}</td>
                                     </tr>
                                     <tr>
                                         <td style="padding: 3px 0; font-size: 9.5px; font-weight: 600;">Discount Amount:</td>
-                                        <td style="padding: 3px 0; font-size: 9.5px; text-align: right; font-weight: bold; color: #dc2626;">Rs. ${totalDiscount.toLocaleString()}</td>
+                                        <td style="padding: 3px 0; font-size: 9.5px; text-align: right; font-weight: bold; color: #dc2626;">Rs. ${formatMoney(totalDiscount)}</td>
                                     </tr>
-                                    <tr style="border-top: 1px dotted #ccc;">
-                                        <td style="padding: 3px 0; font-size: 9.5px; font-weight: 600;">Net Total:</td>
-                                        <td style="padding: 3px 0; font-size: 9.5px; text-align: right; font-weight: bold;">Rs. ${totalAmount.toLocaleString()}</td>
+                                    ${hasReturns ? `
+                                    <tr>
+                                        <td style="font-size:10px;color:#dc2626;font-weight:bold;">
+                                            Return Deduction:
+                                        </td>
+                                        <td style="font-size:10px;text-align:right;color:#dc2626;font-weight:bold;">
+                                            - Rs. ${formatMoney(returnedValue)}
+                                        </td>
+                                    </tr>
+                                ` : ''}
+                                <tr style="border-top: 1px dotted #ccc;">
+                                        <td style="padding: 3px 0; font-size: 9.5px; font-weight: 600;">${hasReturns ? "Revised Bill:" : "Net Total:"}</td>
+                                        <td style="padding: 3px 0; font-size: 9.5px; text-align: right; font-weight: bold;">Rs. ${formatMoney(totalAmount)}</td>
                                     </tr>
                                     <tr>
-                                        <td style="padding: 3px 0; font-size: 9.5px; font-weight: 600;">Advance Amount:</td>
-                                        <td style="padding: 3px 0; font-size: 9.5px; text-align: right; font-weight: bold; color: #059669;">Rs. ${advanceAmount.toLocaleString()}</td>
+                                        <td style="padding: 3px 0; font-size: 9.5px; font-weight: 600;">${hasReturns ? "Net Payment Applied:" : "Advance Amount:"}</td>
+                                        <td style="padding: 3px 0; font-size: 9.5px; text-align: right; font-weight: bold; color: #059669;">Rs. ${formatMoney(advanceAmount)}</td>
                                     </tr>
-                                    <tr style="border-top: 1px dashed #000; border-bottom: 1px solid #000; font-weight: bold;">
+                                    ${hasReturns ? `
+                                    <tr>
+                                        <td style="font-size:10px;color:#dc2626;font-weight:bold;">
+                                            Cash Refunded:
+                                        </td>
+                                        <td style="font-size:10px;text-align:right;color:#dc2626;font-weight:bold;">
+                                            ${refundedCash == null
+                                                ? "Not recorded"
+                                                : `Rs. ${formatMoney(refundedCash)}`}
+                                        </td>
+                                    </tr>
+                                ` : ''}
+                                <tr style="border-top: 1px dashed #000; border-bottom: 1px solid #000; font-weight: bold;">
                                         <td style="padding: 5px 0; font-size: 10.5px;">Remaining Balance:</td>
-                                        <td style="padding: 5px 0; font-size: 10.5px; text-align: right; color: #dc2626;">Rs. ${remainingAmount.toLocaleString()}</td>
+                                        <td style="padding: 5px 0; font-size: 10.5px; text-align: right; color: #dc2626;">Rs. ${formatMoney(remainingAmount)}</td>
                                     </tr>
                                 </tbody>
                             </table>
@@ -2454,7 +2709,7 @@ window.onload = function() {
 </body>
 </html>`;
 
-        const win = window.open('', '_blank');
+        const win = printWindow && !printWindow.closed ? printWindow : null;
         if (win) {
             win.document.write(html);
             win.document.close();
@@ -2482,6 +2737,96 @@ window.onload = function() {
         }
     };
 
+    const loadInvoiceReturnData = async (booking) => {
+        const res = await fetch(
+            `/api/bookings/${booking.id}/history`,
+            { cache: "no-store" }
+        );
+
+        const data = await res.json();
+
+        if (!res.ok || !Array.isArray(data.history)) {
+            throw new Error("Unable to verify booking return history.");
+        }
+
+        const returns = data.history.filter(
+            row => row.eventType === "SALE_RETURN"
+        );
+
+        const returnedValue = returns.reduce(
+            (sum, row) => sum + Number(row.returnAmount || 0), 0
+        );
+
+        const refundKnown = returns.every(
+            row => row.cashRefundAmount != null
+        );
+
+        const refundedCash = refundKnown
+            ? returns.reduce(
+                (sum, row) => sum + Number(row.cashRefundAmount), 0
+            )
+            : null;
+
+        const returnedItems = {};
+
+        for (const row of returns) {
+            for (const item of row.items || []) {
+                if (!item.bookingItemId) continue;
+
+                const key = item.bookingItemId;
+
+                if (!returnedItems[key]) {
+                    returnedItems[key] = {
+                        quantity: 0,
+                        value: 0
+                    };
+                }
+
+                returnedItems[key].quantity += Number(item.quantity);
+                returnedItems[key].value += Number(item.totalPrice);
+            }
+        }
+
+        return {
+            ...booking,
+            invoiceReturns: {
+                count: returns.length,
+                returnedValue,
+                refundedCash,
+                returnedItems
+            }
+        };
+    };
+
+    const printVerifiedCustomerBill = async (bookings, merged = false) => {
+        const printWindow = window.open('', '_blank');
+
+        try {
+            if (printWindow) {
+                printWindow.document.body.textContent =
+                    "Preparing invoice...";
+            }
+            const list = Array.isArray(bookings)
+                ? bookings : [bookings];
+
+            const verified = await Promise.all(
+                list.filter(Boolean).map(loadInvoiceReturnData)
+            );
+
+            if (!verified.length) {
+                throw new Error("No bookings selected.");
+            }
+
+            openCustomerBillWindow(verified, merged, printWindow);
+        } catch (error) {
+            if (printWindow && !printWindow.closed) {
+                printWindow.close();
+            }
+            console.error(error);
+            alert("Unable to verify return history. Please try printing again.");
+        }
+    };
+
     const handlePrintConfirm = async (type) => {
         setPrintDialogOpen(false);
 
@@ -2497,11 +2842,11 @@ window.onload = function() {
                 return;
             }
             if (type === 'MERGED_BILL') {
-                openCustomerBillWindow(selected, true);
+                await printVerifiedCustomerBill(selected, true);
                 return;
             }
             if (type === 'BILL') {
-                openCustomerBillWindow(selected, false);
+                await printVerifiedCustomerBill(selected, false);
                 return;
             }
             return;
@@ -2516,7 +2861,7 @@ window.onload = function() {
         }
 
         if (type === 'BILL') {
-            openCustomerBillWindow(tempPrintBooking, false);
+            await printVerifiedCustomerBill(tempPrintBooking, false);
             return;
         }
     };
@@ -2541,7 +2886,7 @@ window.onload = function() {
         advanceAmount: "",
         notes: "",
         discount: "",
-        branchId: selectedBranchId !== "ALL" ? selectedBranchId : (session?.user?.branchId ? String(session.user.branchId) : (branches[0]?.id ? String(branches[0].id) : "1"))
+        branchId: isAdmin ? (selectedBranchId !== "ALL" ? String(selectedBranchId) : "") : String(session?.user?.branchId ?? "")
     });
 
     // Set today's date client-side only to avoid SSR hydration mismatch
@@ -2586,7 +2931,7 @@ window.onload = function() {
             return (
                 (c.name || "").toLowerCase().includes(q) ||
                 (c.fatherName || "").toLowerCase().includes(q) ||
-                (c.phone || "").toLowerCase().includes(q) ||
+                matchesCustomerPhone(c.phone, q) ||
                 (c.address || "").toLowerCase().includes(q) ||
                 (c.measurementNo || "").toLowerCase().includes(q)
             );
@@ -2665,7 +3010,7 @@ window.onload = function() {
     // Auto-select customer and open booking modal if customerId or new is passed via props or URL
     const hasInitializedFromUrl = React.useRef(false);
     React.useEffect(() => {
-        if (hasInitializedFromUrl.current) return;
+        if (!session?.user || hasInitializedFromUrl.current) return;
         const search = typeof window !== "undefined" ? window.location.search : "";
         const urlParams = new URLSearchParams(search);
         const targetCustId = urlParams.get("customerId") || initialCustomerId;
@@ -2673,15 +3018,9 @@ window.onload = function() {
 
         if (targetCustId || shouldOpen) {
             hasInitializedFromUrl.current = true;
-            if (targetCustId) {
-                handleCustomerChange(targetCustId).then(() => {
-                    setShowForm(true);
-                });
-            } else if (shouldOpen) {
-                setShowForm(true);
-            }
+            openNewBooking(targetCustId || null);
         }
-    }, [initialCustomerId, initialOpenNewBooking]);
+    }, [initialCustomerId, initialOpenNewBooking, session?.user?.id]);
 
     const handleFilterChange = (field, value) => {
         const updatedFilters = { ...customerSearchFilters, [field]: value };
@@ -2728,7 +3067,7 @@ window.onload = function() {
 
         const matchName = !transferSearchFilters.name || (c.name || "").toLowerCase().includes(transferSearchFilters.name.toLowerCase());
         const matchFather = !transferSearchFilters.fatherName || (c.fatherName || "").toLowerCase().includes(transferSearchFilters.fatherName.toLowerCase());
-        const matchPhone = !transferSearchFilters.phone || (c.phone || "").toLowerCase().includes(transferSearchFilters.phone.toLowerCase());
+        const matchPhone = !transferSearchFilters.phone || matchesCustomerPhone(c.phone, transferSearchFilters.phone);
         const matchAddress = !transferSearchFilters.address || (c.address || "").toLowerCase().includes(transferSearchFilters.address.toLowerCase());
         const matchMeas = !transferSearchFilters.measurementNo || (c.measurementNo || "").toLowerCase().includes(transferSearchFilters.measurementNo.toLowerCase());
         return matchName && matchFather && matchPhone && matchAddress && matchMeas;
@@ -2786,21 +3125,40 @@ window.onload = function() {
         }
     };
 
-    const calculateItemTotal = (item, opts) => {
-        const options = opts || stitchingOptions;
-        const unitPrice = (item.selectedOptionIds || []).reduce((sum, id) => {
-            const opt = options.find(o => o.id === id);
-            return sum + (opt ? parseFloat(opt.price) : 0);
-        }, 0);
-        return unitPrice * (parseFloat(item.quantity) || 1);
-    };
-
     const calculateUnitPrice = (item, opts) => {
         const options = opts || stitchingOptions;
-        return (item.selectedOptionIds || []).reduce((sum, id) => {
-            const opt = options.find(o => o.id === id);
-            return sum + (opt ? parseFloat(opt.price) : 0);
-        }, 0);
+        const selected = (item.selectedOptionIds || []).map(Number);
+        const saved = item.originalOptionPrices || {};
+
+        let cents = item.originalUnitPrice !== undefined
+            ? Math.round(Number(item.originalUnitPrice) * 100)
+            : 0;
+
+        for (const [id, price] of Object.entries(saved)) {
+            if (!selected.includes(Number(id))) {
+                cents -= Math.round(Number(price) * 100);
+            }
+        }
+
+        for (const id of selected) {
+            if (Object.prototype.hasOwnProperty.call(saved, id)) {
+                continue;
+            }
+
+            const opt = options.find(o => Number(o.id) === id);
+            if (opt) {
+                cents += Math.round(Number(opt.price) * 100);
+            }
+        }
+
+        return cents / 100;
+    };
+
+    const calculateItemTotal = (item, opts) => {
+        return Math.round(
+            calculateUnitPrice(item, opts) *
+            (parseFloat(item.quantity) || 1) * 100
+        ) / 100;
     };
 
     const handleToggleStitchingOption = (itemIndex, optionId) => {
@@ -2959,11 +3317,18 @@ window.onload = function() {
     }
 
     const globalDiscountInput = parseFloat(formData.discount) || 0;
-    const appliedDiscount = Math.min(globalDiscountInput, eligibleDiscountSubtotal);
+    const appliedDiscount = originalBill
+        ? (originalBill.items.reduce(
+            (sum, item) => sum + Math.round(item.unitPrice * item.quantity * 100), 0
+        ) - Math.round(originalBill.total * 100)) / 100
+        : Math.min(globalDiscountInput, eligibleDiscountSubtotal);
 
     const totalAmount = Math.max(0, totalSubtotal - appliedDiscount);
     const advanceAmount = parseFloat(formData.advanceAmount) || 0;
-    const balanceAmount = Math.max(0, totalAmount - advanceAmount);
+    const transferredAmount = editingBookingId
+        ? Number(formData.transferredAmount || 0)
+        : 0;
+    const balanceAmount = Math.max(0, totalAmount - advanceAmount - transferredAmount);
 
     const handleSubmit = async () => {
         setLoading(true);
@@ -2971,7 +3336,7 @@ window.onload = function() {
 
         // In edit mode include all stitching items; in create mode only those with selectedOptionIds
         const validItems = editingBookingId
-            ? cartItems.filter(item => item.isStitching)
+            ? cartItems.filter(item => item.isStitching && item.bookingItemId)
             : cartItems.filter(item => (item.selectedOptionIds || []).length > 0);
         const validProductItems = productItems.filter(p => p.productId);
 
@@ -3087,9 +3452,57 @@ window.onload = function() {
                 });
             }
 
-            const finalTotal = Math.max(0, totalSub - submitDiscount);
+            let finalTotal = Math.max(0, totalSub - submitDiscount);
+
+            if (originalBill) {
+                const preserveDiscount = item => {
+                    const old = originalBill.items.find(
+                        i => i.id === Number(item.bookingItemId)
+                    );
+
+                    if (!old) {
+                        throw new Error("اصل بکنگ آئٹم نہیں ملا۔ بکنگ دوبارہ کھولیں۔");
+                    }
+
+                    const gross = Math.round(
+                        Number(item.unitPrice) * Number(item.quantity) * 100
+                    );
+
+                    const discount = Math.round(old.discount * 100);
+
+                    if (discount > gross) {
+                        throw new Error("نئی قیمت پرانی رعایت سے کم ہے۔ ایڈمن سے رابطہ کریں۔");
+                    }
+
+                    return {
+                        ...item,
+                        discount: old.discount,
+                        totalPrice: (gross - discount) / 100
+                    };
+                };
+
+                finalStitchingItems = finalStitchingItems.map(preserveDiscount);
+                finalProductItems = finalProductItems.map(preserveDiscount);
+
+                const oldNet = originalBill.items.reduce(
+                    (sum, i) => sum + Math.round(i.totalPrice * 100), 0
+                );
+
+                const newNet = [...finalStitchingItems, ...finalProductItems].reduce(
+                    (sum, i) => sum + Math.round(i.totalPrice * 100), 0
+                );
+
+                finalTotal = (
+                    Math.round(originalBill.total * 100) + newNet - oldNet
+                ) / 100;
+
+                if (finalTotal < 0) {
+                    throw new Error("بکنگ کی نئی رقم درست نہیں ہے۔ ایڈمن سے رابطہ کریں۔");
+                }
+            }
+
             const finalAdvance = parseFloat(formData.advanceAmount) || 0;
-            const finalBalance = Math.max(0, finalTotal - finalAdvance);
+            const finalBalance = Math.max(0, finalTotal - finalAdvance - transferredAmount);
 
             const payload = {
                 customerId: formData.customerId,
@@ -3105,10 +3518,12 @@ window.onload = function() {
                 advanceAmount: finalAdvance,
                 remainingAmount: finalBalance,
                 notes: formData.notes,
-                branchId: formData.branchId ? parseInt(formData.branchId) : (session?.user?.branchId || (branches[0]?.id ? parseInt(branches[0].id) : 1)),
+                branchId: formData.branchId ? Number(formData.branchId) : null,
                 confirmNow: !editingBookingId && Boolean(confirmImmediately),
                 items: [
                     ...finalStitchingItems.map(item => ({
+                        bookingItemId: item.bookingItemId || null,
+                        stitchingType: item.stitchingType || "SUIT",
                         productId: item.productId || null,
                         quantity: parseFloat(item.quantity) || 1,
                         unitPrice: item.unitPrice || 0,
@@ -3146,6 +3561,7 @@ window.onload = function() {
                         shalwar_pocket: item.shalwar_pocket,
                     })),
                     ...finalProductItems.map(item => ({
+                        bookingItemId: item.bookingItemId || null,
                         productId: item.productId,
                         quantity: parseFloat(item.quantity) || 1,
                         unitPrice: parseFloat(item.unitPrice) || 0,
@@ -3157,10 +3573,10 @@ window.onload = function() {
             };
 
             const isEdit = !!editingBookingId;
-            const response = await fetch("/api/bookings", {
+            const response = await submitWithDrWarning("/api/bookings", {
                 method: isEdit ? "PUT" : "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(isEdit ? { id: editingBookingId, ...payload } : payload),
+                body: JSON.stringify(isEdit ? { id: editingBookingId, expectedUpdatedAt: editingBookingVersion, ...payload } : payload),
             });
 
             if (!response.ok) {
@@ -3186,12 +3602,53 @@ window.onload = function() {
         }
     };
 
+    const [historyOpen, setHistoryOpen] = useState(false);
+    const [historyRows, setHistoryRows] = useState([]);
+    const [historyTitle, setHistoryTitle] = useState("");
+    const [historyMessage, setHistoryMessage] = useState("");
+
+    const handleBookingHistory = async (booking) => {
+        setHistoryTitle(booking.bookingNumber);
+        setHistoryRows([]);
+        setHistoryMessage("Loading...");
+        setHistoryOpen(true);
+
+        try {
+            const res = await fetch(`/api/bookings/${booking.id}/history`);
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error);
+            setHistoryRows(data.history || []);
+            setHistoryMessage(data.history?.length ? "" : "No recorded booking changes.");
+        } catch (error) {
+            console.error(error);
+            setHistoryMessage("ریکارڈ نہیں کھل سکا۔ دوبارہ کوشش کریں۔");
+        }
+    };
+
     const handleEdit = (booking) => {
+        setEditingMeasurementSource(booking);
+        if (!canEdit) {
+            alert("You do not have permission to edit bookings.");
+            return;
+        }
         if (isBookingClosedAndPaid(booking)) {
-            alert("This booking is closed and fully paid. It cannot be edited.");
+            alert("Only an Admin can edit a closed booking.");
             return;
         }
         setEditingBookingId(booking.id);
+        setEditingBookingVersion(booking.updatedAt);
+
+        setOriginalBill(booking.isConfirmed ? {
+            total: Number(booking.totalAmount),
+            items: (booking.items || []).map(item => ({
+                id: item.id,
+                unitPrice: Number(item.unitPrice),
+                quantity: Number(item.quantity),
+                discount: Number(item.discount || 0),
+                totalPrice: Number(item.totalPrice)
+            }))
+        } : null);
+
         setFormData({
             customerId: booking.customerId || "",
             customerCode: booking.customer?.code || "",
@@ -3208,10 +3665,20 @@ window.onload = function() {
             tailorIds: (booking.staff || []).filter(s => s.role === 'TAILOR').map(s => s.customerId),
             cutterIds: (booking.staff || []).filter(s => s.role === 'CUTTER').map(s => s.customerId),
             advanceAmount: booking.advanceAmount ? String(parseFloat(booking.advanceAmount)) : "",
+            transferredAmount: Number(booking.transferredAmount || 0),
             notes: booking.notes || "",
-            discount: ((booking.items || []).reduce((sum, item) => sum + parseFloat(item.discount || 0), 0) > 0)
-                ? String((booking.items || []).reduce((sum, item) => sum + parseFloat(item.discount || 0), 0))
-                : "",
+            discount: (() => {
+                const grossTotal = (booking.items || []).reduce(
+                    (sum, item) => sum +
+                        Number(item.unitPrice || 0) * Number(item.quantity || 1),
+                    0
+                );
+                const savedTotal = Number(booking.totalAmount || 0);
+                const discount = Math.round(
+                    Math.max(0, grossTotal - savedTotal) * 100
+                ) / 100;
+                return discount > 0 ? String(discount) : "";
+            })(),
             branchId: booking.branchId ? String(booking.branchId) : "",
         });
         const stitchingBookingItems = (booking.items || []).filter(item => !item.productId);
@@ -3220,6 +3687,13 @@ window.onload = function() {
             id: i + 1,
             productId: item.productId || "",
             productName: item.product?.name || "",
+            bookingItemId: item.id,
+            originalUnitPrice: Number(item.unitPrice),
+            originalOptionPrices: Object.fromEntries(
+                (item.selectedOptions || []).map(so => [
+                    so.stitchingOptionId, Number(so.price)
+                ])
+            ),
             selectedOptionIds: (item.selectedOptions || []).map(so => so.stitchingOptionId),
             unitPrice: parseFloat(item.unitPrice) || 0,
             quantity: item.quantity || 1,
@@ -3239,6 +3713,10 @@ window.onload = function() {
             shalwarType: item.shalwarType || "",
             hasShalwarPocket: item.hasShalwarPocket || false,
             hasFrontPockets: item.hasFrontPockets || false,
+            front_pocket: item.front_pocket ?? "",
+            side_pocket: item.side_pocket ?? "",
+            shalwar_pocket: item.shalwar_pocket ?? "",
+
             qameez_lambai: item.qameez_lambai || "",
             bazoo: item.bazoo || "",
             teera: item.teera || "",
@@ -3276,6 +3754,7 @@ window.onload = function() {
         }]);
         setProductItems(productBookingItems.map((item, i) => ({
             id: i + 1,
+            bookingItemId: item.id,
             productId: item.productId,
             productName: item.product?.name || "",
             sku: item.product?.sku || "",
@@ -3314,8 +3793,46 @@ window.onload = function() {
         setShowForm(true);
     };
 
+    const startNewBooking = async (branchId, customerId = null) => {
+        resetForm();
+        setCustomerMeasurements(null);
+        setError("");
+        setFormData(prev => ({ ...prev, branchId: String(branchId) }));
+        setShowNewBookingBranchDialog(false);
+
+        if (customerId) {
+            await handleCustomerChange(customerId);
+        }
+
+        setShowForm(true);
+    };
+
+    const openNewBooking = (customerId = null) => {
+        if (!session?.user) return;
+
+        if (isAdmin && selectedBranchId === "ALL") {
+            pendingNewBookingCustomer.current = customerId;
+            setShowNewBookingBranchDialog(true);
+            return;
+        }
+
+        const branchId = isAdmin
+            ? selectedBranchId
+            : session.user.branchId;
+
+        if (!branchId || !allBranches.some(b => String(b.id) === String(branchId))) {
+            alert("Please select a valid branch.");
+            return;
+        }
+
+        startNewBooking(branchId, customerId);
+    };
+
     const resetForm = () => {
+        setEditingMeasurementSource(null);
         setEditingBookingId(null);
+        setEditingBookingVersion(null);
+        setOriginalBill(null);
         setConfirmImmediately(false);
         setFormData({
             customerId: "",
@@ -3345,7 +3862,7 @@ window.onload = function() {
             shalwarType: "",
             hasShalwarPocket: false,
             hasFrontPockets: false,
-            branchId: selectedBranchId !== "ALL" ? selectedBranchId : (session?.user?.branchId ? String(session.user.branchId) : (branches[0]?.id ? String(branches[0].id) : "1"))
+            branchId: isAdmin ? (selectedBranchId !== "ALL" ? String(selectedBranchId) : "") : String(session?.user?.branchId ?? "")
         });
         setCartItems([
             {
@@ -3409,12 +3926,12 @@ window.onload = function() {
     const handleStatusUpdate = async (id, newStatus) => {
         const booking = (bookings || []).find(b => b.id === id);
         if (isBookingClosedAndPaid(booking)) {
-            alert("This booking is closed and fully paid. Status cannot be changed.");
+            alert("Only an Admin can change the status of a closed booking.");
             return;
         }
         const stitchItems = (booking?.items || []).filter(i => !i.productId);
-        const totalSuitQty = stitchItems.reduce((s, i) => s + (parseFloat(i.quantity) || 1), 0);
-        const deliveredQty = stitchItems.filter(i => i.itemStatus === "DELIVERED").reduce((s, i) => s + (parseFloat(i.quantity) || 1), 0);
+        const totalSuitQty = stitchItems.reduce((s, i) => s + activeSuitQuantity(i), 0);
+        const deliveredQty = stitchItems.filter(i => i.itemStatus === "DELIVERED").reduce((s, i) => s + activeSuitQuantity(i), 0);
         const remainingSuitQty = Math.max(0, totalSuitQty - deliveredQty);
         const isClosingStatus = newStatus === "COMPLETED" || newStatus === "PAID" || newStatus === "TRANSFERRED_TO_LEDGER";
         if (isClosingStatus && stitchItems.length > 0 && remainingSuitQty > 0) {
@@ -3422,15 +3939,17 @@ window.onload = function() {
             return;
         }
         const currentStatus = booking?.status;
+
+        if (["CANCELLED", "RETURNED"].includes(currentStatus) ||
+            ["CANCELLED", "RETURNED"].includes(newStatus)) {
+            alert("Cancelled or returned bookings cannot be modified here.");
+            return;
+        }
         if ((currentStatus === "COMPLETED" || currentStatus === "RETURNED") && !isAdmin) {
             alert("Only an admin can change the status of a completed or returned booking.");
             return;
         }
 
-        if (newStatus === "RETURNED") {
-            const confirmed = window.confirm("Are you sure you want to change the status to Returned?");
-            if (!confirmed) return;
-        }
         try {
             const response = await fetch("/api/bookings", {
                 method: "PUT",
@@ -3457,6 +3976,7 @@ window.onload = function() {
     };
 
     const handleOpenStaffEdit = (booking) => {
+        if (["CANCELLED", "RETURNED"].includes(booking.status)) return;
         setStaffEditBooking(booking);
         const tailors = (booking.staff || []).filter(s => s.role === "TAILOR").map(s => s.customer);
         const cutters = (booking.staff || []).filter(s => s.role === "CUTTER").map(s => s.customer);
@@ -3511,17 +4031,26 @@ window.onload = function() {
             String(b.branchId) === String(selectedBranchId);
         if (!matchesBranch) return false;
 
-        const q = (searchQuery || "").toLowerCase();
+        const q = (searchQuery || "").trim().toLowerCase();
+
+        const matchesPerson = person => Boolean(person) && (
+            (person.name || "").toLowerCase().includes(q) ||
+            (person.fatherName || "").toLowerCase().includes(q) ||
+            matchesCustomerPhone(person.phone, q) ||
+            (person.address || "").toLowerCase().includes(q) ||
+            (person.measurementNo || "").toLowerCase().includes(q)
+        );
+
         const matchesSearch = !q ||
-            (b.customer?.name || "").toLowerCase().includes(q) ||
-            (b.customer?.phone || "").toLowerCase().includes(q) ||
-            (b.customer?.address || "").toLowerCase().includes(q) ||
-            (b.customer?.measurementNo || "").toLowerCase().includes(q) ||
+            matchesPerson(b.customer) ||
+            matchesPerson(b.billingCustomer) ||
             (b.branch?.name || "").toLowerCase().includes(q) ||
             (b.id || "").toString().includes(q) ||
             (b.bookingNumber || "").toLowerCase().includes(q);
 
-        const matchesCustomer = !filterCustomerId || b.customerId === filterCustomerId;
+        const matchesCustomer = !filterCustomerId ||
+            String(b.customerId) === String(filterCustomerId) ||
+            String(b.billingCustomerId) === String(filterCustomerId);
 
         const bDate = b.bookingDate ? b.bookingDate.slice(0, 10) : "";
         const matchesFrom = !filterDateFrom || bDate >= filterDateFrom;
@@ -3534,8 +4063,10 @@ window.onload = function() {
         const matchesItemStatus = !filterItemStatus ||
             (b.items || []).some(item => (item.itemStatus || "PENDING") === filterItemStatus);
 
-        const matchesMeasurementNo = !filterMeasurementNo ||
-            (b.customer?.measurementNo || "").toLowerCase().includes(filterMeasurementNo.toLowerCase());
+        const measurementQuery = (filterMeasurementNo || "").trim().toLowerCase();
+        const matchesMeasurementNo = !measurementQuery ||
+            (b.customer?.measurementNo || "").toLowerCase().includes(measurementQuery) ||
+            (b.billingCustomer?.measurementNo || "").toLowerCase().includes(measurementQuery);
 
         const matchesConfirmation = filterConfirmationTab === "ALL" ||
             (filterConfirmationTab === "UNCONFIRMED" && b.isConfirmed === false) ||
@@ -3572,10 +4103,21 @@ window.onload = function() {
     });
 
     const filteredSuitCount = filteredBookings.reduce((sum, b) =>
-        sum + (b.items || []).filter(i => !i.productId).reduce((s, i) => s + (parseFloat(i.quantity) || 1), 0), 0);
+        sum + (["CANCELLED", "RETURNED"].includes(b.status)
+            ? 0
+            : (b.items || [])
+                .filter(i => !i.productId)
+                .reduce((s, i) => s + activeSuitQuantity(i), 0)
+        ), 0);
 
     const pendingSuitCount = filteredBookings.reduce((sum, b) =>
-        sum + (b.items || []).filter(i => !i.productId && i.itemStatus !== "DELIVERED").reduce((s, i) => s + (parseFloat(i.quantity) || 1), 0), 0);
+        sum + (["CANCELLED", "RETURNED"].includes(b.status)
+            ? 0
+            : (b.items || [])
+                .filter(i => !i.productId &&
+                    i.itemStatus !== "DELIVERED")
+                .reduce((s, i) => s + activeSuitQuantity(i), 0)
+        ), 0);
 
     const unconfirmedBookingsCount = (bookings || []).filter(b => {
         const matchesBranch = selectedBranchId === "ALL" || String(b.branchId) === String(selectedBranchId);
@@ -3630,7 +4172,7 @@ window.onload = function() {
                     </Box>
                 </Box>
                 <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
-                    {!editingBookingId && isAdmin && (
+                    {!editingBookingId && (isAdmin || isCashier) && (
                         <FormControlLabel
                             control={
                                 <Switch
@@ -3669,21 +4211,48 @@ window.onload = function() {
             </DialogTitle>
             <DialogContent sx={{ p: 3, pt: '24px !important' }}>
                 {error && <Alert severity="error" sx={{ mb: 2, borderRadius: 2 }} onClose={() => setError('')}>{error}</Alert>}
+                {editingBookingId &&
+                    editingMeasurementSource &&
+                    hasOutdatedMeasurements(editingMeasurementSource) && (
+                    <Alert severity="warning" sx={{ mb: 2 }}>
+                        <Typography fontWeight={700}>
+                            Measurements Outdated
+                        </Typography>
+                        <Typography dir="rtl">
+                            گاہک کے نئے ناپ موجود ہیں لیکن اس بکنگ
+                            کے ناپ ابھی تبدیل نہیں کیے گئے۔
+                        </Typography>
+                        {canRefreshMeasurements && (<Button
+                            color="warning"
+                            onClick={() => {
+                                if (window.confirm(
+                                    "ناپ تبدیل کرنے کے بعد بکنگ دوبارہ کھولنی ہوگی۔ فارم میں موجود غیر محفوظ تبدیلیاں ضائع ہو سکتی ہیں۔ کیا آپ جاری رکھنا چاہتے ہیں؟"
+                                )) {
+                                    setMeasurementRefreshBooking(
+                                        editingMeasurementSource
+                                    );
+                                }
+                            }}
+                        >
+                            Refresh Measurements
+                        </Button>)}
+                    </Alert>
+                )}
 
                 <Box>
                     {/* ── Row 1: Header fields with Branch ── */}
                     <Grid container spacing={2} sx={{ mb: 2 }}>
                         <Grid size={{ xs: 6, md: 2.4 }}>
                             {(() => {
-                                const currentBranchId = formData.branchId || (branches.length > 0 ? String(branches[0].id) : "1");
-                                const curBranch = branches.find(b => String(b.id) === String(currentBranchId));
-                                const bCode = (curBranch?.code || "GR").trim().toUpperCase();
+                                const currentBranchId = formData.branchId;
+                                const curBranch = allBranches.find(b => String(b.id) === String(currentBranchId));
+                                const bCode = (curBranch?.code || "").trim().toUpperCase();
                                 return (
                                     <TextField 
                                         fullWidth 
                                         size="small" 
                                         label="Booking #" 
-                                        value={editingBookingId ? `Editing #${editingBookingId}` : `${bCode}-YYYYMM-XXXX (Auto)`} 
+                                        value={editingBookingId ? `Editing #${editingBookingId}` : (bCode ? `${bCode}-YYYYMM-XXXX (Auto)` : "Select Branch")}
                                         disabled 
                                         sx={DISABLED_SX} 
                                     />
@@ -4044,7 +4613,7 @@ window.onload = function() {
                                                                         }
                                                                         label={
                                                                             <Typography variant="caption" sx={{ fontWeight: checked ? 700 : 400, color: checked ? '#7c3aed' : '#374151' }}>
-                                                                                {opt.name} <span style={{ color: '#059669', fontWeight: 600 }}>Rs.{parseFloat(opt.price).toLocaleString()}</span>
+                                                                                {opt.name} <span style={{ color: '#059669', fontWeight: 600 }}>Rs.{formatMoney(parseFloat(opt.price))}</span>
                                                                             </Typography>
                                                                         }
                                                                         sx={{ m: 0, border: '1px solid', borderColor: checked ? '#c4b5fd' : '#e5e7eb', borderRadius: 1.5, px: 1, py: 0.3, bgcolor: checked ? '#f5f3ff' : 'white' }}
@@ -4089,8 +4658,8 @@ window.onload = function() {
                                                         />
                                                         {(item.quantity || 1) > 1 && (
                                                             <Typography variant="caption" color="text.secondary">
-                                                                Rs.{(calculateUnitPrice(item)).toLocaleString()} × {item.quantity} =&nbsp;
-                                                                <strong style={{ color: '#059669' }}>Rs.{(item.totalPrice || 0).toLocaleString()}</strong>
+                                                                Rs.{formatMoney((calculateUnitPrice(item)))} × {item.quantity} =&nbsp;
+                                                                <strong style={{ color: '#059669' }}>Rs.{formatMoney((item.totalPrice || 0))}</strong>
                                                             </Typography>
                                                         )}
                                                     </Box>
@@ -4117,9 +4686,10 @@ window.onload = function() {
                                                                 { value: "PENDING", label: "Pending", color: "#f59e0b" },
                                                                 { value: "READY", label: "Ready", color: "#10b981" },
                                                                 { value: "COMPLETED", label: "Completed", color: "#059669" },
+                                                                { value: "DELIVERED", label: "Delivered", color: "#059669", disabled: true },
                                                                 { value: "RETURNED", label: "Returned", color: "#ef4444" },
                                                             ].map(s => (
-                                                                <MenuItem key={s.value} value={s.value}>
+                                                                <MenuItem key={s.value} value={s.value} disabled={Boolean(s.disabled)}>
                                                                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
                                                                         <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: s.color, flexShrink: 0 }} />
                                                                         <span>{s.label}</span>
@@ -4131,7 +4701,7 @@ window.onload = function() {
                                                 </TableCell>
                                                 <TableCell sx={{ verticalAlign: 'top', pt: 1.5 }}>
                                                     <Typography variant="body1" sx={{ fontWeight: 800, color: '#059669' }}>
-                                                        Rs.&nbsp;{(parseFloat(item.totalPrice) || 0).toLocaleString()}
+                                                        Rs.&nbsp;{formatMoney((parseFloat(item.totalPrice) || 0))}
                                                     </Typography>
                                                 </TableCell>
                                                 <TableCell sx={{ verticalAlign: 'top', pt: 1.5 }}>
@@ -4316,21 +4886,13 @@ window.onload = function() {
                                                         )}
                                                     </TableCell>
                                                     <TableCell>
-                                                        {editingBookingId ? (
-                                                            <Typography variant="body2" fontWeight={600} color="#374151">
-                                                                Rs.&nbsp;{parseFloat(item.unitPrice || 0).toLocaleString()}
-                                                            </Typography>
-                                                        ) : (
-                                                            <TextField type="number" size="small" value={item.unitPrice}
-                                                                onChange={(e) => handleProductItemChange(index, 'unitPrice', e.target.value)}
-                                                                inputProps={{ min: 0, style: { width: 80 } }}
-                                                                InputProps={{ startAdornment: <InputAdornment position="start">Rs.</InputAdornment> }}
-                                                                sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5, bgcolor: 'white' } }} />
-                                                        )}
+                                                        <Typography variant="body1" fontSize={16} fontWeight={600} color="#374151">
+                                                            Rs.&nbsp;{formatMoney(parseFloat(item.unitPrice || 0))}
+                                                        </Typography>
                                                     </TableCell>
                                                     <TableCell>
-                                                        <Typography variant="body2" fontWeight={800} color="#f59e0b">
-                                                            Rs.{parseFloat(item.totalPrice || 0).toLocaleString()}
+                                                        <Typography variant="body1" fontSize={16} fontWeight={800} color="#f59e0b">
+                                                            Rs.{formatMoney(parseFloat(item.totalPrice || 0))}
                                                         </Typography>
                                                     </TableCell>
                                                     <TableCell>
@@ -4422,7 +4984,8 @@ window.onload = function() {
                                 <Grid container spacing={2}>
                                     <Grid size={{ xs: 4 }}>
                                         <TextField fullWidth size="small" label="Bill Discount"
-                                            value={formData.discount}
+                                            value={originalBill ? appliedDiscount : formData.discount}
+                                            disabled={Boolean(originalBill)}
                                             onChange={(e) => setFormData({ ...formData, discount: e.target.value })}
                                             InputProps={{ startAdornment: <InputAdornment position="start">Rs.</InputAdornment> }}
                                             helperText={discountTargetLabel ? `${discountTargetLabel}${hasStitchingInCart && hasProductsInCart ? ` (Max Rs. ${eligibleDiscountSubtotal.toFixed(0)})` : ''}` : undefined}
@@ -4555,13 +5118,13 @@ window.onload = function() {
                                     <Box sx={{ textAlign: { xs: 'left', sm: 'right' } }}>
                                         <Typography variant="caption" color="text.secondary" fontWeight={600}>Total Order Bill</Typography>
                                         <Typography variant="h5" fontWeight={800} color="#059669">
-                                            Rs. {totalBill.toLocaleString()}
+                                            Rs. {formatMoney(totalBill)}
                                         </Typography>
                                     </Box>
                                     <Box sx={{ textAlign: { xs: 'left', sm: 'right' } }}>
                                         <Typography variant="caption" color="text.secondary" fontWeight={600}>Agreed Advance</Typography>
                                         <Typography variant="h6" fontWeight={700} color="#b45309">
-                                            Rs. {agreedAdvance.toLocaleString()}
+                                            Rs. {formatMoney(agreedAdvance)}
                                         </Typography>
                                     </Box>
                                 </Box>
@@ -4608,7 +5171,7 @@ window.onload = function() {
                                             onClick={() => setConfirmAdvanceAmount(agreedAdvance.toString())}
                                             sx={{ fontSize: '0.72rem', textTransform: 'none', borderRadius: 1.5, borderColor: '#f59e0b', color: '#b45309', py: 0.2 }}
                                         >
-                                            Agreed: Rs. {agreedAdvance.toLocaleString()}
+                                            Agreed: Rs. {formatMoney(agreedAdvance)}
                                         </Button>
                                     )}
                                     <Button
@@ -4617,7 +5180,7 @@ window.onload = function() {
                                         onClick={() => setConfirmAdvanceAmount(totalBill.toString())}
                                         sx={{ fontSize: '0.72rem', textTransform: 'none', borderRadius: 1.5, borderColor: '#059669', color: '#059669', py: 0.2 }}
                                     >
-                                        Full: Rs. {totalBill.toLocaleString()}
+                                        Full: Rs. {formatMoney(totalBill)}
                                     </Button>
                                     <Button
                                         size="small"
@@ -4717,12 +5280,12 @@ window.onload = function() {
                                     <Box sx={{ bgcolor: 'white', p: 2, borderRadius: 2, border: '1px solid #dcfce7', mb: 2 }}>
                                         <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 1 }}>
                                             <Typography variant="body2" color="text.secondary">Total Order Bill:</Typography>
-                                            <Typography variant="body2" fontWeight={700}>Rs. {totalBill.toLocaleString()}</Typography>
+                                            <Typography variant="body1" fontSize={16} fontWeight={700}>Rs. {formatMoney(totalBill)}</Typography>
                                         </Box>
                                         <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 1 }}>
                                             <Typography variant="body2" color="#059669" fontWeight={600}>Advance Received:</Typography>
-                                            <Typography variant="body2" fontWeight={800} color="#059669">
-                                                Rs. {inputAdvance.toLocaleString()}
+                                            <Typography variant="body1" fontSize={16} fontWeight={800} color="#059669">
+                                                Rs. {formatMoney(inputAdvance)}
                                             </Typography>
                                         </Box>
                                         <Divider sx={{ my: 1 }} />
@@ -4731,7 +5294,7 @@ window.onload = function() {
                                                 Remaining Balance Due:
                                             </Typography>
                                             <Typography variant="h6" fontWeight={800} color={projectedRemaining > 0 ? '#b91c1c' : '#15803d'}>
-                                                Rs. {projectedRemaining.toLocaleString()}
+                                                Rs. {formatMoney(projectedRemaining)}
                                             </Typography>
                                         </Box>
                                         <Box sx={{ mt: 1, display: 'flex', justifyContent: 'flex-end' }}>
@@ -4754,11 +5317,11 @@ window.onload = function() {
                                             Automated Double-Entry Accounting:
                                         </Typography>
                                         <Typography variant="caption" color="text.secondary" sx={{ display: 'block', lineHeight: 1.5 }}>
-                                            • <strong>DEBIT Rs. {totalBill.toLocaleString()}</strong> to customer ledger (order created).<br />
+                                            • <strong>DEBIT Rs. {formatMoney(totalBill)}</strong> to customer ledger (order created).<br />
                                             {inputAdvance > 0 ? (
                                                 <>
-                                                    • <strong>CREDIT Rs. {inputAdvance.toLocaleString()}</strong> to customer ledger (payment received).<br />
-                                                    • <strong>DEBIT Rs. {inputAdvance.toLocaleString()}</strong> to {confirmPaymentMethod === 'BANK' ? 'Bank Account' : (confirmPaymentMethod === 'BOTH' ? 'Cash & Bank Accounts' : 'Cash Account')}.
+                                                    • <strong>CREDIT Rs. {formatMoney(inputAdvance)}</strong> to customer ledger (payment received).<br />
+                                                    • <strong>DEBIT Rs. {formatMoney(inputAdvance)}</strong> to {confirmPaymentMethod === 'BANK' ? 'Bank Account' : (confirmPaymentMethod === 'BOTH' ? 'Cash & Bank Accounts' : 'Cash Account')}.
                                                 </>
                                             ) : (
                                                 <>• No advance payment credited (0 received). Full bill remains as customer debit.</>
@@ -4787,6 +5350,14 @@ window.onload = function() {
                         Cancel
                     </Button>
                     <Button
+                            color="error"
+                            variant="outlined"
+                            disabled={confirming}
+                            onClick={handleDenyBooking}
+                        >
+                            Deny Booking
+                        </Button>
+                        <Button
                         variant="contained"
                         onClick={handleConfirmSubmit}
                         disabled={confirming}
@@ -4803,7 +5374,7 @@ window.onload = function() {
                     >
                         {confirming ? "Confirming..." : (
                             inputAdvance > 0
-                                ? `Confirm & Receive Rs. ${inputAdvance.toLocaleString()}`
+                                ? `Confirm & Receive Rs. ${formatMoney(inputAdvance)}`
                                 : "Confirm Booking Without Advance"
                         )}
                     </Button>
@@ -4825,7 +5396,7 @@ window.onload = function() {
         const totalBill = parseFloat(payBooking.totalAmount || 0);
         const advanceAmt = parseFloat(payBooking.advanceAmount || 0);
         const currentRemaining = parseFloat(payBooking.remainingAmount || 0);
-        const alreadyPaid = Math.max(0, totalBill - currentRemaining);
+        const alreadyPaid = advanceAmt;
 
         // Combined totals for all selected bookings
         const totalSelectedBill = selectedBookingsList.reduce((sum, b) => sum + parseFloat(b.totalAmount || 0), 0);
@@ -5075,7 +5646,7 @@ window.onload = function() {
                                             />
                                         </Box>
                                         <Typography variant="h5" sx={{ fontWeight: 900, color: custTotalDueBefore > 0 ? '#dc2626' : '#16a34a', lineHeight: 1.2 }}>
-                                            {loadingPayCustomer ? <CircularProgress size={20} /> : `Rs. ${custTotalDueBefore.toLocaleString()}`}
+                                            {loadingPayCustomer ? <CircularProgress size={20} /> : `Rs. ${formatMoney(custTotalDueBefore)}`}
                                         </Typography>
                                         <Typography variant="caption" sx={{ color: '#64748b', display: 'block', mt: 0.5 }}>
                                             Total account ledger balance across all bookings & orders
@@ -5099,7 +5670,7 @@ window.onload = function() {
                                             />
                                         </Box>
                                         <Typography variant="h5" sx={{ fontWeight: 900, color: (selectedBookingsList.length > 1 ? totalSelectedDue : currentRemaining) > 0 ? '#b45309' : '#16a34a', lineHeight: 1.2 }}>
-                                            Rs. {(selectedBookingsList.length > 1 ? totalSelectedDue : currentRemaining).toLocaleString()}
+                                            Rs. {formatMoney((selectedBookingsList.length > 1 ? totalSelectedDue : currentRemaining))}
                                         </Typography>
                                         <Typography variant="caption" sx={{ color: '#64748b', display: 'block', mt: 0.5 }}>
                                             {selectedBookingsList.length > 1 
@@ -5124,7 +5695,7 @@ window.onload = function() {
                                             <ReceiptText size={16} />
                                         </Box>
                                         <Typography variant="subtitle2" sx={{ fontWeight: 800, color: '#1e293b' }}>
-                                            Customer's Open Unpaid Bookings
+                                            Customer&apos;s Open Unpaid Bookings
                                         </Typography>
                                         <Chip
                                             size="small"
@@ -5154,7 +5725,7 @@ window.onload = function() {
                                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
                                         {payCustomerOpenBookings.length > 0 && (
                                             <Typography variant="caption" sx={{ fontWeight: 800, color: '#b45309' }}>
-                                                Total Selected Due: Rs. {totalSelectedDue.toLocaleString()} (All Unpaid: Rs. {payCustomerOpenBookings.reduce((sum, b) => sum + (parseFloat(b.remainingAmount || 0)), 0).toLocaleString()})
+                                                Total Selected Due: Rs. {formatMoney(totalSelectedDue)} (All Unpaid: Rs. {formatMoney(payCustomerOpenBookings.reduce((sum, b) => sum + (parseFloat(b.remainingAmount || 0)), 0))})
                                             </Typography>
                                         )}
                                         {payCustomerOpenBookings.length > 1 && (
@@ -5261,20 +5832,20 @@ window.onload = function() {
                                                                 {b.deliveryDate ? new Date(b.deliveryDate).toLocaleDateString('en-GB') : "—"}
                                                             </TableCell>
                                                             <TableCell align="right" sx={{ fontSize: '0.8rem', py: 0.8, fontWeight: 600 }}>
-                                                                Rs. {totAmt.toLocaleString()}
+                                                                Rs. {formatMoney(totAmt)}
                                                             </TableCell>
                                                             <TableCell align="right" sx={{ fontSize: '0.8rem', py: 0.8, color: '#15803d', fontWeight: 600 }}>
-                                                                Rs. {advAmt.toLocaleString()}
+                                                                Rs. {formatMoney(advAmt)}
                                                             </TableCell>
                                                             <TableCell align="right" sx={{ fontSize: '0.82rem', py: 0.8, fontWeight: 900, color: remDue > 0 ? '#b91c1c' : '#15803d' }}>
-                                                                Rs. {remDue.toLocaleString()}
+                                                                Rs. {formatMoney(remDue)}
                                                             </TableCell>
                                                             <TableCell align="center" sx={{ py: 0.6 }} onClick={(e) => e.stopPropagation()}>
                                                                 {isSelected && alloc ? (
                                                                     alloc.willClear ? (
                                                                         <Chip 
                                                                             size="small"
-                                                                            label={`✓ Rs. ${alloc.pay.toLocaleString()} (Clears Bill)`}
+                                                                            label={`✓ Rs. ${formatMoney(alloc.pay)} (Clears Bill)`}
                                                                             sx={{ 
                                                                                 height: 22, 
                                                                                 fontSize: '0.68rem', 
@@ -5287,7 +5858,7 @@ window.onload = function() {
                                                                     ) : alloc.pay > 0 ? (
                                                                         <Chip 
                                                                             size="small"
-                                                                            label={`Rs. ${alloc.pay.toLocaleString()} (Rem: Rs. ${alloc.newRemaining.toLocaleString()})`}
+                                                                            label={`Rs. ${formatMoney(alloc.pay)} (Rem: Rs. ${formatMoney(alloc.newRemaining)})`}
                                                                             sx={{ 
                                                                                 height: 22, 
                                                                                 fontSize: '0.68rem', 
@@ -5383,20 +5954,20 @@ window.onload = function() {
                                 const stitchingItems = (currentItemBooking.items || []).filter(i => !i.productId);
                                 if (stitchingItems.length === 0) return null;
 
-                                const totalSuitQty = stitchingItems.reduce((sum, i) => sum + (parseFloat(i.quantity) || 1), 0);
+                                const totalSuitQty = stitchingItems.reduce((sum, i) => sum + activeSuitQuantity(i), 0);
                                 const alreadyDeliveredQty = stitchingItems
                                     .filter(i => i.itemStatus === "DELIVERED")
-                                    .reduce((sum, i) => sum + (parseFloat(i.quantity) || 1), 0);
+                                    .reduce((sum, i) => sum + activeSuitQuantity(i), 0);
 
                                 const deliverNowTotal = stitchingItems.reduce((sum, i) => {
                                     if (i.itemStatus === "DELIVERED") return sum;
                                     const inputVal = payDeliverQuantities[i.id];
-                                    const val = inputVal !== undefined ? parseFloat(inputVal) || 0 : (parseFloat(i.quantity) || 1);
-                                    return sum + Math.min(val, parseFloat(i.quantity) || 1);
+                                    const val = inputVal !== undefined ? parseFloat(inputVal) || 0 : activeSuitQuantity(i);
+                                    return sum + Math.min(val, activeSuitQuantity(i));
                                 }, 0);
 
-                                const totalDeliveredLive = alreadyDeliveredQty + deliverNowTotal;
-                                const remainingSuitQty = Math.max(0, totalSuitQty - totalDeliveredLive);
+                                const totalDeliveredLive = alreadyDeliveredQty;
+                                const remainingSuitQty = Math.max(0, totalSuitQty - alreadyDeliveredQty);
                                 const isBookingClosed = totalSuitQty > 0 && remainingSuitQty === 0;
 
                                 return (
@@ -5458,7 +6029,9 @@ window.onload = function() {
                                                     const itemName = item.productId 
                                                         ? (item.product?.name || "Product Item")
                                                         : `${item.stitchingType || "Suit"} Stitching`;
-                                                    const itemQty = parseFloat(item.quantity) || 1;
+                                                    const itemQty = activeSuitQuantity(item);
+                                                    const returnedQty = Number(item.returnedQuantity || 0);
+                                                    const fullyReturned = returnedQty > 0 && itemQty === 0;
                                                     const isDelivered = item.itemStatus === "DELIVERED";
                                                     // In Payment tab, Deliver Now defaults to item quantity for undelivered items
                                                     const deliverNowVal = isDelivered ? 0 : (payDeliverQuantities[item.id] !== undefined ? payDeliverQuantities[item.id] : itemQty);
@@ -5468,11 +6041,23 @@ window.onload = function() {
                                                         <TableRow key={item.id || idx}>
                                                             <TableCell sx={{ fontSize: '0.8rem', py: 0.8 }}>
                                                                 {itemName}
-                                                                {isDelivered && <Chip label="DELIVERED" size="small" sx={{ ml: 1, height: 16, fontSize: '0.6rem', bgcolor: '#dcfce7', color: '#15803d', fontWeight: 700 }} />}
+                                                                {returnedQty > 0 && (
+                                                                    <Chip
+                                                                        label={`${item.productId ? "RETURNED" : "CANCELLED"}: ${returnedQty}`}
+                                                                        size="small"
+                                                                        sx={{
+                                                                            ml: 1,
+                                                                            bgcolor: "#fee2e2",
+                                                                            color: "#b91c1c",
+                                                                            fontWeight: 700
+                                                                        }}
+                                                                    />
+                                                                )}
+                                                                {isDelivered && !fullyReturned && <Chip label="DELIVERED" size="small" sx={{ ml: 1, height: 16, fontSize: '0.6rem', bgcolor: '#dcfce7', color: '#15803d', fontWeight: 700 }} />}
                                                             </TableCell>
                                                             <TableCell align="center" sx={{ fontSize: '0.8rem', py: 0.8, fontWeight: 700 }}>{itemQty}</TableCell>
                                                             <TableCell align="center" sx={{ py: 0.5 }}>
-                                                                {isDelivered ? (
+                                                                {(isDelivered || fullyReturned) ? (
                                                                     <Typography variant="body2" color="text.secondary" fontWeight={700}>0</Typography>
                                                                 ) : (
                                                                     <TextField
@@ -5491,8 +6076,21 @@ window.onload = function() {
                                                             <TableCell align="center" sx={{ fontSize: '0.8rem', py: 0.8, fontWeight: 700, color: remainingVal > 0 ? '#b45309' : '#15803d' }}>
                                                                 {remainingVal}
                                                             </TableCell>
-                                                            <TableCell align="right" sx={{ fontSize: '0.8rem', py: 0.8 }}>Rs. {parseFloat(item.unitPrice || 0).toLocaleString()}</TableCell>
-                                                            <TableCell align="right" sx={{ fontSize: '0.8rem', py: 0.8, fontWeight: 700 }}>Rs. {parseFloat(item.totalPrice || 0).toLocaleString()}</TableCell>
+                                                            <TableCell align="right" sx={{ fontSize: '0.8rem', py: 0.8 }}>Rs. {formatMoney(parseFloat(item.unitPrice || 0))}</TableCell>
+                                                            <TableCell align="right" sx={{
+                                                                fontSize: '0.8rem',
+                                                                py: 0.8,
+                                                                fontWeight: 700,
+                                                                color: fullyReturned ? "error.main" : "inherit",
+                                                                textDecoration: fullyReturned ? "line-through" : "none"
+                                                            }}>
+                                                                Rs. {formatMoney(parseFloat(item.totalPrice || 0))}
+                                                                {returnedQty > 0 && !fullyReturned && (
+                                                                    <Typography fontSize={11} color="text.secondary">
+                                                                        Original value
+                                                                    </Typography>
+                                                                )}
+                                                            </TableCell>
                                                         </TableRow>
                                                     );
                                                 })}
@@ -5516,7 +6114,7 @@ window.onload = function() {
                                         startIcon={<CreditCard size={14} />}
                                         sx={{ borderRadius: 2, textTransform: 'none', fontSize: '0.78rem', fontWeight: 800, py: 0.5, px: 2, bgcolor: '#2563eb', '&:hover': { bgcolor: '#1d4ed8' } }}
                                     >
-                                        Pay All Selected ({selectedBookingsList.length}) (Rs. {totalSelectedDue.toLocaleString()})
+                                        Pay All Selected ({selectedBookingsList.length}) (Rs. {formatMoney(totalSelectedDue)})
                                     </Button>
                                 )}
                                 {custTotalDueBefore > 0 && custTotalDueBefore !== totalSelectedDue && (
@@ -5528,7 +6126,7 @@ window.onload = function() {
                                         startIcon={<CreditCard size={14} />}
                                         sx={{ borderRadius: 2, textTransform: 'none', fontSize: '0.78rem', fontWeight: 800, py: 0.5, px: 2, bgcolor: '#059669', '&:hover': { bgcolor: '#047857' } }}
                                     >
-                                        Pay Full Customer Balance (Rs. {custTotalDueBefore.toLocaleString()})
+                                        Pay Full Customer Balance (Rs. {formatMoney(custTotalDueBefore)})
                                     </Button>
                                 )}
                                 {selectedBookingsList.length > 1 && (
@@ -5539,7 +6137,7 @@ window.onload = function() {
                                         onClick={() => setPayReceived(currentRemaining.toString())}
                                         sx={{ borderRadius: 2, textTransform: 'none', fontSize: '0.78rem', fontWeight: 700, py: 0.5, px: 2 }}
                                     >
-                                        Pay Primary Booking Due (Rs. {currentRemaining.toLocaleString()})
+                                        Pay Primary Booking Due (Rs. {formatMoney(currentRemaining)})
                                     </Button>
                                 )}
                             </Box>
@@ -5549,12 +6147,12 @@ window.onload = function() {
                                 <Grid size={{ xs: 12, sm: 6 }}>
                                     <TextField
                                         fullWidth
-                                        label={`Payment Amount Received (Selected Due: Rs. ${totalSelectedDue.toLocaleString()})`}
+                                        label={`Payment Amount Received (Selected Due: Rs. ${formatMoney(totalSelectedDue)})`}
                                         type="number"
                                         size="small"
                                         value={payReceived}
                                         onChange={(e) => setPayReceived(e.target.value)}
-                                        helperText={`Selected ${selectedBookingsList.length} booking(s) due: Rs. ${totalSelectedDue.toLocaleString()} | Customer full balance: Rs. ${custTotalDueBefore.toLocaleString()}`}
+                                        helperText={`Selected ${selectedBookingsList.length} booking(s) due: Rs. ${formatMoney(totalSelectedDue)} | Customer full balance: Rs. ${formatMoney(custTotalDueBefore)}`}
                                         InputProps={{
                                             startAdornment: <InputAdornment position="start"><Typography fontWeight={700} color="primary">Rs.</Typography></InputAdornment>
                                         }}
@@ -5653,7 +6251,7 @@ window.onload = function() {
                                     <Card variant="outlined" sx={{ p: 1.25, textAlign: 'center', bgcolor: '#f8fafc', borderRadius: 2 }}>
                                         <Typography variant="caption" color="text.secondary" fontWeight={600} display="block" fontSize="0.65rem">TOTAL BILL</Typography>
                                         <Typography variant="body2" fontWeight={800} color="#0f172a" fontSize="0.82rem">
-                                            Rs. {totalSelectedBill.toLocaleString()}
+                                            Rs. {formatMoney(totalSelectedBill)}
                                         </Typography>
                                     </Card>
                                 </Grid>
@@ -5661,7 +6259,7 @@ window.onload = function() {
                                     <Card variant="outlined" sx={{ p: 1.25, textAlign: 'center', bgcolor: '#f0fdf4', borderRadius: 2, borderColor: '#bbf7d0' }}>
                                         <Typography variant="caption" color="text.secondary" fontWeight={600} display="block" fontSize="0.65rem">ALREADY PAID</Typography>
                                         <Typography variant="body2" fontWeight={800} color="#15803d" fontSize="0.82rem">
-                                            Rs. {totalSelectedAdvance.toLocaleString()}
+                                            Rs. {formatMoney(totalSelectedAdvance)}
                                         </Typography>
                                     </Card>
                                 </Grid>
@@ -5669,7 +6267,7 @@ window.onload = function() {
                                     <Card variant="outlined" sx={{ p: 1.25, textAlign: 'center', bgcolor: '#fdf2f8', borderRadius: 2, borderColor: '#fbcfe8' }}>
                                         <Typography variant="caption" color="text.secondary" fontWeight={600} display="block" fontSize="0.65rem">ADD. DISCOUNT</Typography>
                                         <Typography variant="body2" fontWeight={800} color="#be185d" fontSize="0.82rem">
-                                            Rs. {discountAmount.toLocaleString()}
+                                            Rs. {formatMoney(discountAmount)}
                                         </Typography>
                                     </Card>
                                 </Grid>
@@ -5677,23 +6275,23 @@ window.onload = function() {
                                     <Card variant="outlined" sx={{ p: 1.25, textAlign: 'center', bgcolor: '#eff6ff', borderRadius: 2, borderColor: '#bfdbfe' }}>
                                         <Typography variant="caption" color="text.secondary" fontWeight={600} display="block" fontSize="0.65rem">NOW PAYING</Typography>
                                         <Typography variant="body2" fontWeight={800} color="#1d4ed8" fontSize="0.82rem">
-                                            Rs. {payAmount.toLocaleString()}
+                                            Rs. {formatMoney(payAmount)}
                                         </Typography>
                                     </Card>
                                 </Grid>
                                 <Grid size={{ xs: 6, sm: 2 }}>
                                     <Card variant="outlined" sx={{ p: 1.25, textAlign: 'center', bgcolor: totalSelectedRemainingAfter > 0 ? '#fef2f2' : '#f0fdf4', borderRadius: 2, borderColor: totalSelectedRemainingAfter > 0 ? '#fecaca' : '#bbf7d0' }}>
                                         <Typography variant="caption" color="text.secondary" fontWeight={600} display="block" fontSize="0.65rem">SELECTED REM.</Typography>
-                                        <Typography variant="body2" fontWeight={800} color={totalSelectedRemainingAfter > 0 ? '#b91c1c' : '#15803d'} fontSize="0.82rem">
-                                            Rs. {totalSelectedRemainingAfter.toLocaleString()}
+                                        <Typography variant="body1" fontSize={16} fontWeight={800} color={totalSelectedRemainingAfter > 0 ? '#b91c1c' : '#15803d'} >
+                                            Rs. {formatMoney(totalSelectedRemainingAfter)}
                                         </Typography>
                                     </Card>
                                 </Grid>
                                 <Grid size={{ xs: 12, sm: 2 }}>
                                     <Card variant="outlined" sx={{ p: 1.25, textAlign: 'center', bgcolor: custRemainingBalanceAfter > 0 ? '#fff7ed' : '#f0fdf4', borderRadius: 2, borderColor: custRemainingBalanceAfter > 0 ? '#fed7aa' : '#bbf7d0' }}>
                                         <Typography variant="caption" color="text.secondary" fontWeight={600} display="block" fontSize="0.65rem">OVERALL BALANCE</Typography>
-                                        <Typography variant="body2" fontWeight={800} color={custRemainingBalanceAfter > 0 ? '#c2410c' : '#15803d'} fontSize="0.82rem">
-                                            Rs. {custRemainingBalanceAfter.toLocaleString()}
+                                        <Typography variant="body1" fontSize={16} fontWeight={800} color={custRemainingBalanceAfter > 0 ? '#c2410c' : '#15803d'} >
+                                            Rs. {formatMoney(custRemainingBalanceAfter)}
                                         </Typography>
                                     </Card>
                                 </Grid>
@@ -5706,24 +6304,24 @@ window.onload = function() {
                                         <Typography variant="caption" color="#0369a1" fontWeight={700} display="block" fontSize="0.7rem">
                                             OVERALL CUSTOMER BALANCE (BEFORE)
                                         </Typography>
-                                        <Typography variant="subtitle1" fontWeight={800} color="#0c4a6e">
-                                            {loadingPayCustomer ? <CircularProgress size={16} sx={{ color: '#0369a1' }} /> : `Rs. ${custTotalDueBefore.toLocaleString()}`}
+                                        <Typography variant="subtitle1" fontSize={18} fontWeight={800} color="#0c4a6e">
+                                            {loadingPayCustomer ? <CircularProgress size={16} sx={{ color: '#0369a1' }} /> : `Rs. ${formatMoney(custTotalDueBefore)}`}
                                         </Typography>
                                     </Grid>
                                     <Grid size={{ xs: 12, sm: 4 }}>
                                         <Typography variant="caption" color="#64748b" fontWeight={700} display="block" fontSize="0.7rem">
                                             SELECTED BOOKINGS REMAINING
                                         </Typography>
-                                        <Typography variant="subtitle1" fontWeight={800} color={totalSelectedRemainingAfter > 0 ? '#b91c1c' : '#047857'}>
-                                            Rs. {totalSelectedRemainingAfter.toLocaleString()}
+                                        <Typography variant="subtitle1" fontSize={18} fontWeight={800} color={totalSelectedRemainingAfter > 0 ? '#b91c1c' : '#047857'}>
+                                            Rs. {formatMoney(totalSelectedRemainingAfter)}
                                         </Typography>
                                     </Grid>
                                     <Grid size={{ xs: 12, sm: 4 }}>
                                         <Typography variant="caption" color="#0369a1" fontWeight={700} display="block" fontSize="0.7rem">
                                             OVERALL CUSTOMER BALANCE (AFTER)
                                         </Typography>
-                                        <Typography variant="subtitle1" fontWeight={800} color={custRemainingBalanceAfter > 0 ? '#b91c1c' : '#047857'}>
-                                            Rs. {custRemainingBalanceAfter.toLocaleString()}
+                                        <Typography variant="subtitle1" fontSize={18} fontWeight={800} color={custRemainingBalanceAfter > 0 ? '#b91c1c' : '#047857'}>
+                                            Rs. {formatMoney(custRemainingBalanceAfter)}
                                         </Typography>
                                     </Grid>
                                 </Grid>
@@ -5760,7 +6358,7 @@ window.onload = function() {
                                             />
                                         </Box>
                                         <Typography variant="h5" sx={{ fontWeight: 900, color: '#1e1b4b', lineHeight: 1.2 }}>
-                                            Rs. {custTotalDueBefore.toLocaleString()}
+                                            Rs. {formatMoney(custTotalDueBefore)}
                                         </Typography>
                                         <Typography variant="caption" sx={{ color: '#4338ca', display: 'block', mt: 0.5 }}>
                                             Current ledger debt balance of {custObj.name || "Customer"}
@@ -5784,7 +6382,7 @@ window.onload = function() {
                                             />
                                         </Box>
                                         <Typography variant="h5" sx={{ fontWeight: 900, color: '#4338ca', lineHeight: 1.2 }}>
-                                            Rs. {totalSelectedDue.toLocaleString()}
+                                            Rs. {formatMoney(totalSelectedDue)}
                                         </Typography>
                                         <Typography variant="caption" sx={{ color: '#64748b', display: 'block', mt: 0.5 }}>
                                             Balance of Booking #{payBooking.bookingNumber || payBooking.id}
@@ -5949,7 +6547,7 @@ window.onload = function() {
                                                                 <TableCell color="text.secondary">{cust.address || "—"}</TableCell>
                                                                 <TableCell sx={{ color: '#4338ca', fontWeight: 700 }}>{cust.measurementNo ? `M# ${cust.measurementNo}` : "—"}</TableCell>
                                                                 <TableCell sx={{ textAlign: 'right', fontWeight: 800, color: optBal > 0 ? '#b91c1c' : '#15803d' }}>
-                                                                    Rs. {optBal.toLocaleString()}
+                                                                    Rs. {formatMoney(optBal)}
                                                                 </TableCell>
                                                             </TableRow>
                                                         );
@@ -5980,14 +6578,14 @@ window.onload = function() {
                                             </Grid>
                                             <Grid size={{ xs: 6, sm: 3 }}>
                                                 <Typography variant="caption" color="text.secondary" fontWeight={600} display="block">CURRENT BALANCE</Typography>
-                                                <Typography variant="body2" fontWeight={800} color={parseFloat(transferTargetCustomer.balance || 0) > 0 ? '#b91c1c' : '#15803d'}>
-                                                    Rs. {parseFloat(transferTargetCustomer.balance || 0).toLocaleString()}
+                                                <Typography variant="body1" fontSize={16} fontWeight={800} color={parseFloat(transferTargetCustomer.balance || 0) > 0 ? '#b91c1c' : '#15803d'}>
+                                                    Rs. {formatMoney(parseFloat(transferTargetCustomer.balance || 0))}
                                                 </Typography>
                                             </Grid>
                                             <Grid size={{ xs: 6, sm: 3 }}>
                                                 <Typography variant="caption" color="#6d28d9" fontWeight={700} display="block">NEW BALANCE (AFTER)</Typography>
-                                                <Typography variant="body2" fontWeight={900} color="#6d28d9">
-                                                    Rs. {(parseFloat(transferTargetCustomer.balance || 0) + (parseFloat(transferAmount) || 0)).toLocaleString()}
+                                                <Typography variant="body1" fontSize={16} fontWeight={900} color="#6d28d9">
+                                                    Rs. {formatMoney((parseFloat(transferTargetCustomer.balance || 0) + (parseFloat(transferAmount) || 0)))}
                                                 </Typography>
                                             </Grid>
                                         </Grid>
@@ -6008,7 +6606,7 @@ window.onload = function() {
                                         startIcon={<ArrowRightLeft size={14} />}
                                         sx={{ borderRadius: 2, textTransform: 'none', fontSize: '0.78rem', fontWeight: 800, py: 0.5, px: 2, bgcolor: '#6366f1', '&:hover': { bgcolor: '#4f46e5' } }}
                                     >
-                                        Transfer Full Remaining Due (Rs. {totalSelectedDue.toLocaleString()})
+                                        Transfer Full Remaining Due (Rs. {formatMoney(totalSelectedDue)})
                                     </Button>
                                 </Box>
 
@@ -6016,7 +6614,7 @@ window.onload = function() {
                                     <Grid size={{ xs: 12, sm: 6 }}>
                                         <TextField
                                             fullWidth
-                                            label={`Transfer Amount (Remaining Due: Rs. ${totalSelectedDue.toLocaleString()})`}
+                                            label={`Transfer Amount (Remaining Due: Rs. ${formatMoney(totalSelectedDue)})`}
                                             type="number"
                                             size="small"
                                             value={transferAmount}
@@ -6075,10 +6673,10 @@ window.onload = function() {
                                             </Box>
                                             <Typography variant="subtitle2" fontWeight={800} color="#0f172a">{custObj.name || "Customer"}</Typography>
                                             <Typography variant="h6" fontWeight={900} color="#15803d" sx={{ my: 0.5 }}>
-                                                - Rs. {(parseFloat(transferAmount) || 0).toLocaleString()}
+                                                - Rs. {formatMoney((parseFloat(transferAmount) || 0))}
                                             </Typography>
                                             <Typography variant="caption" color="text.secondary" display="block">
-                                                Balance will decrease from Rs. {custTotalDueBefore.toLocaleString()} ➔ Rs. {Math.max(0, custTotalDueBefore - (parseFloat(transferAmount) || 0)).toLocaleString()}
+                                                Balance will decrease from Rs. {formatMoney(custTotalDueBefore)} ➔ Rs. {formatMoney(Math.max(0, custTotalDueBefore - (parseFloat(transferAmount) || 0)))}
                                             </Typography>
                                         </Card>
                                     </Grid>
@@ -6092,10 +6690,10 @@ window.onload = function() {
                                                 {transferTargetCustomer ? transferTargetCustomer.name : "(Select target account above)"}
                                             </Typography>
                                             <Typography variant="h6" fontWeight={900} color="#b91c1c" sx={{ my: 0.5 }}>
-                                                + Rs. {(parseFloat(transferAmount) || 0).toLocaleString()}
+                                                + Rs. {formatMoney((parseFloat(transferAmount) || 0))}
                                             </Typography>
                                             <Typography variant="caption" color="text.secondary" display="block">
-                                                Balance will increase from Rs. {transferTargetCustomer ? parseFloat(transferTargetCustomer.balance || 0).toLocaleString() : '0'} ➔ Rs. {transferTargetCustomer ? (parseFloat(transferTargetCustomer.balance || 0) + (parseFloat(transferAmount) || 0)).toLocaleString() : (parseFloat(transferAmount) || 0).toLocaleString()}
+                                                Balance will increase from Rs. {transferTargetCustomer ? formatMoney(parseFloat(transferTargetCustomer.balance || 0)) : '0'} ➔ Rs. {transferTargetCustomer ? formatMoney((parseFloat(transferTargetCustomer.balance || 0) + (parseFloat(transferAmount) || 0))) : formatMoney((parseFloat(transferAmount) || 0))}
                                             </Typography>
                                         </Card>
                                     </Grid>
@@ -6107,20 +6705,20 @@ window.onload = function() {
                                 const stitchingItems = (currentItemBooking.items || []).filter(i => !i.productId);
                                 if (stitchingItems.length === 0) return null;
 
-                                const totalSuitQty = stitchingItems.reduce((sum, i) => sum + (parseFloat(i.quantity) || 1), 0);
+                                const totalSuitQty = stitchingItems.reduce((sum, i) => sum + activeSuitQuantity(i), 0);
                                 const alreadyDeliveredQty = stitchingItems
                                     .filter(i => i.itemStatus === "DELIVERED")
-                                    .reduce((sum, i) => sum + (parseFloat(i.quantity) || 1), 0);
+                                    .reduce((sum, i) => sum + activeSuitQuantity(i), 0);
 
                                 const deliverNowTotal = stitchingItems.reduce((sum, i) => {
                                     if (i.itemStatus === "DELIVERED") return sum;
                                     const inputVal = payDeliverQuantities[i.id];
                                     const val = inputVal !== undefined ? parseFloat(inputVal) || 0 : 0;
-                                    return sum + Math.min(val, parseFloat(i.quantity) || 1);
+                                    return sum + Math.min(val, activeSuitQuantity(i));
                                 }, 0);
 
-                                const totalDeliveredLive = alreadyDeliveredQty + deliverNowTotal;
-                                const remainingSuitQty = Math.max(0, totalSuitQty - totalDeliveredLive);
+                                const totalDeliveredLive = alreadyDeliveredQty;
+                                const remainingSuitQty = Math.max(0, totalSuitQty - alreadyDeliveredQty);
                                 const isBookingClosed = totalSuitQty > 0 && remainingSuitQty === 0;
 
                                 return (
@@ -6182,7 +6780,9 @@ window.onload = function() {
                                                     const itemName = item.productId 
                                                         ? (item.product?.name || "Product Item")
                                                         : `${item.stitchingType || "Suit"} Stitching`;
-                                                    const itemQty = parseFloat(item.quantity) || 1;
+                                                    const itemQty = activeSuitQuantity(item);
+                                                    const returnedQty = Number(item.returnedQuantity || 0);
+                                                    const fullyReturned = returnedQty > 0 && itemQty === 0;
                                                     const isDelivered = item.itemStatus === "DELIVERED";
                                                     // In Transfer tab, Deliver Now defaults to 0 as we are only transferring the balance
                                                     const deliverNowVal = isDelivered ? 0 : (payDeliverQuantities[item.id] !== undefined ? payDeliverQuantities[item.id] : 0);
@@ -6192,11 +6792,23 @@ window.onload = function() {
                                                         <TableRow key={item.id || idx}>
                                                             <TableCell sx={{ fontSize: '0.8rem', py: 0.8 }}>
                                                                 {itemName}
-                                                                {isDelivered && <Chip label="DELIVERED" size="small" sx={{ ml: 1, height: 16, fontSize: '0.6rem', bgcolor: '#dcfce7', color: '#15803d', fontWeight: 700 }} />}
+                                                                {returnedQty > 0 && (
+                                                                    <Chip
+                                                                        label={`${item.productId ? "RETURNED" : "CANCELLED"}: ${returnedQty}`}
+                                                                        size="small"
+                                                                        sx={{
+                                                                            ml: 1,
+                                                                            bgcolor: "#fee2e2",
+                                                                            color: "#b91c1c",
+                                                                            fontWeight: 700
+                                                                        }}
+                                                                    />
+                                                                )}
+                                                                {isDelivered && !fullyReturned && <Chip label="DELIVERED" size="small" sx={{ ml: 1, height: 16, fontSize: '0.6rem', bgcolor: '#dcfce7', color: '#15803d', fontWeight: 700 }} />}
                                                             </TableCell>
                                                             <TableCell align="center" sx={{ fontSize: '0.8rem', py: 0.8, fontWeight: 700 }}>{itemQty}</TableCell>
                                                             <TableCell align="center" sx={{ py: 0.5 }}>
-                                                                {isDelivered ? (
+                                                                {(isDelivered || fullyReturned) ? (
                                                                     <Typography variant="body2" color="text.secondary" fontWeight={700}>0</Typography>
                                                                 ) : (
                                                                     <TextField
@@ -6215,8 +6827,21 @@ window.onload = function() {
                                                             <TableCell align="center" sx={{ fontSize: '0.8rem', py: 0.8, fontWeight: 700, color: remainingVal > 0 ? '#b45309' : '#15803d' }}>
                                                                 {remainingVal}
                                                             </TableCell>
-                                                            <TableCell align="right" sx={{ fontSize: '0.8rem', py: 0.8 }}>Rs. {parseFloat(item.unitPrice || 0).toLocaleString()}</TableCell>
-                                                            <TableCell align="right" sx={{ fontSize: '0.8rem', py: 0.8, fontWeight: 700 }}>Rs. {parseFloat(item.totalPrice || 0).toLocaleString()}</TableCell>
+                                                            <TableCell align="right" sx={{ fontSize: '0.8rem', py: 0.8 }}>Rs. {formatMoney(parseFloat(item.unitPrice || 0))}</TableCell>
+                                                            <TableCell align="right" sx={{
+                                                                fontSize: '0.8rem',
+                                                                py: 0.8,
+                                                                fontWeight: 700,
+                                                                color: fullyReturned ? "error.main" : "inherit",
+                                                                textDecoration: fullyReturned ? "line-through" : "none"
+                                                            }}>
+                                                                Rs. {formatMoney(parseFloat(item.totalPrice || 0))}
+                                                                {returnedQty > 0 && !fullyReturned && (
+                                                                    <Typography fontSize={11} color="text.secondary">
+                                                                        Original value
+                                                                    </Typography>
+                                                                )}
+                                                            </TableCell>
                                                         </TableRow>
                                                     );
                                                 })}
@@ -6281,7 +6906,7 @@ window.onload = function() {
                             {transferring ? (
                                 <CircularProgress size={22} color="inherit" />
                             ) : (
-                                `Transfer Rs. ${(parseFloat(transferAmount) || 0).toLocaleString()} to ${transferTargetCustomer ? transferTargetCustomer.name : 'Account'}`
+                                `Transfer Rs. ${formatMoney((parseFloat(transferAmount) || 0))} to ${transferTargetCustomer ? transferTargetCustomer.name : 'Account'}`
                             )}
                         </Button>
                     )}
@@ -6292,16 +6917,19 @@ window.onload = function() {
 
     const checkoutDialog = checkoutBooking && (() => {
         const allItems = checkoutBooking.items || [];
-        const totalSuitsInBooking = allItems.reduce((sum, item) => sum + (parseFloat(item.quantity) || 1), 0);
+        const totalSuitsInBooking = allItems.reduce((sum, item) => sum + activeSuitQuantity(item), 0);
         const alreadyDeliveredBeforeThis = allItems
             .filter(item => item.itemStatus === "DELIVERED")
-            .reduce((sum, item) => sum + (parseFloat(item.quantity) || 1), 0);
+            .reduce((sum, item) => sum + activeSuitQuantity(item), 0);
 
-        const undeliveredItems = allItems.filter(item => item.itemStatus !== "DELIVERED");
+        const undeliveredItems = allItems.filter(item =>
+            item.itemStatus !== "DELIVERED" &&
+            activeSuitQuantity(item) > 0
+        );
 
         let deliveredNow = 0;
         undeliveredItems.forEach(item => {
-            const maxQty = parseFloat(item.quantity) || 1;
+            const maxQty = activeSuitQuantity(item);
             const q = checkoutQuantities[item.id] !== undefined ? checkoutQuantities[item.id] : maxQty;
             deliveredNow += parseFloat(q) || 0;
         });
@@ -6323,7 +6951,7 @@ window.onload = function() {
         const isExceeding = paymentPlusDiscount > currentRemaining;
 
         const isAllSelected = undeliveredItems.length > 0 && undeliveredItems.every(item => {
-            const maxQty = parseFloat(item.quantity) || 1;
+            const maxQty = activeSuitQuantity(item);
             const q = checkoutQuantities[item.id] !== undefined ? checkoutQuantities[item.id] : maxQty;
             return q === maxQty && q > 0;
         });
@@ -6331,7 +6959,7 @@ window.onload = function() {
         const handleToggleSelectAll = (checked) => {
             const newQuants = {};
             undeliveredItems.forEach(item => {
-                const maxQty = parseFloat(item.quantity) || 1;
+                const maxQty = activeSuitQuantity(item);
                 newQuants[item.id] = checked ? maxQty : 0;
             });
             setCheckoutQuantities(newQuants);
@@ -6426,7 +7054,7 @@ window.onload = function() {
                                     </TableHead>
                                     <TableBody>
                                         {allItems.map((item, idx) => {
-                                            const totalQty = parseFloat(item.quantity) || 1;
+                                            const totalQty = activeSuitQuantity(item);
                                             const isDelivered = item.itemStatus === "DELIVERED";
                                             const alreadyDeliv = isDelivered ? totalQty : 0;
                                             const maxDeliverNow = totalQty - alreadyDeliv;
@@ -6605,24 +7233,24 @@ window.onload = function() {
                                             </Box>
                                             <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                                 <Typography variant="body2" color="text.secondary">Overall Balance</Typography>
-                                                <Typography variant="body2" fontWeight={800} color={parseFloat(checkoutBooking.customer?.balance || 0) > 0 ? '#b91c1c' : '#15803d'}>
-                                                    Rs. {parseFloat(checkoutBooking.customer?.balance || 0).toLocaleString()}
+                                                <Typography variant="body1" fontSize={16} fontWeight={800} color={parseFloat(checkoutBooking.customer?.balance || 0) > 0 ? '#b91c1c' : '#15803d'}>
+                                                    Rs. {formatMoney(parseFloat(checkoutBooking.customer?.balance || 0))}
                                                 </Typography>
                                             </Box>
                                             <Divider />
                                             <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
                                                 <Typography variant="body2" color="text.secondary">Total Amount</Typography>
-                                                <Typography variant="body2" fontWeight={700}>Rs. {totalAmount.toLocaleString()}</Typography>
+                                                <Typography variant="body1" fontSize={16} fontWeight={700}>Rs. {formatMoney(totalAmount)}</Typography>
                                             </Box>
                                             <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
                                                 <Typography variant="body2" color="text.secondary">Already Paid</Typography>
-                                                <Typography variant="body2" fontWeight={700} color="success.main">Rs. {alreadyPaid.toLocaleString()}</Typography>
+                                                <Typography variant="body1" fontSize={16} fontWeight={700} color="success.main">Rs. {formatMoney(alreadyPaid)}</Typography>
                                             </Box>
                                             <Divider />
                                             <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                                 <Typography variant="body2" fontWeight={700}>Remaining Balance</Typography>
-                                                <Typography variant="subtitle1" fontWeight={800} color="success.main">
-                                                    Rs. {currentRemaining.toLocaleString()}
+                                                <Typography variant="subtitle1" fontSize={18} fontWeight={800} color="success.main">
+                                                    Rs. {formatMoney(currentRemaining)}
                                                 </Typography>
                                             </Box>
                                         </Box>
@@ -6660,13 +7288,13 @@ window.onload = function() {
                                             />
                                             <Box sx={{ display: 'flex', justifyContent: 'space-between', pt: 0.5 }}>
                                                 <Typography variant="body2" color="text.secondary">Payment + Discount</Typography>
-                                                <Typography variant="body2" fontWeight={700}>Rs. {paymentPlusDiscount.toLocaleString()}</Typography>
+                                                <Typography variant="body1" fontSize={16} fontWeight={700}>Rs. {formatMoney(paymentPlusDiscount)}</Typography>
                                             </Box>
                                             <Divider />
                                             <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                                 <Typography variant="body2" fontWeight={700}>Remaining Balance After Payment</Typography>
-                                                <Typography variant="subtitle1" fontWeight={800} color={remainingBalanceAfterPayment > 0 ? "error.main" : "success.main"}>
-                                                    Rs. {remainingBalanceAfterPayment.toLocaleString()}
+                                                <Typography variant="subtitle1" fontSize={18} fontWeight={800} color={remainingBalanceAfterPayment > 0 ? "error.main" : "success.main"}>
+                                                    Rs. {formatMoney(remainingBalanceAfterPayment)}
                                                 </Typography>
                                             </Box>
                                         </Box>
@@ -6802,29 +7430,29 @@ window.onload = function() {
                                             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.2 }}>
                                                 <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
                                                     <Typography variant="body2" color="text.secondary">Total Amount</Typography>
-                                                    <Typography variant="body2" fontWeight={700}>Rs. {totalAmount.toLocaleString()}</Typography>
+                                                    <Typography variant="body1" fontSize={16} fontWeight={700}>Rs. {formatMoney(totalAmount)}</Typography>
                                                 </Box>
                                                 <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
                                                     <Typography variant="body2" color="text.secondary">Already Paid</Typography>
-                                                    <Typography variant="body2" fontWeight={700}>Rs. {alreadyPaid.toLocaleString()}</Typography>
+                                                    <Typography variant="body1" fontSize={16} fontWeight={700}>Rs. {formatMoney(alreadyPaid)}</Typography>
                                                 </Box>
                                                 <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
                                                     <Typography variant="body2" color="text.secondary">Cash Received</Typography>
-                                                    <Typography variant="body2" fontWeight={700} color="success.main">Rs. {cashReceived.toLocaleString()}</Typography>
+                                                    <Typography variant="body1" fontSize={16} fontWeight={700} color="success.main">Rs. {formatMoney(cashReceived)}</Typography>
                                                 </Box>
                                                 <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
                                                     <Typography variant="body2" color="text.secondary">Discount</Typography>
-                                                    <Typography variant="body2" fontWeight={700} color="warning.dark">Rs. {discount.toLocaleString()}</Typography>
+                                                    <Typography variant="body1" fontSize={16} fontWeight={700} color="warning.dark">Rs. {formatMoney(discount)}</Typography>
                                                 </Box>
                                                 <Divider />
                                                 <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
                                                     <Typography variant="body2" fontWeight={700}>Total Paid (Before + This)</Typography>
-                                                    <Typography variant="body2" fontWeight={800} color="success.main">Rs. {totalPaidBeforeAndThis.toLocaleString()}</Typography>
+                                                    <Typography variant="body1" fontSize={16} fontWeight={800} color="success.main">Rs. {formatMoney(totalPaidBeforeAndThis)}</Typography>
                                                 </Box>
                                                 <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                                     <Typography variant="body2" fontWeight={700}>Remaining Balance</Typography>
-                                                    <Typography variant="subtitle1" fontWeight={800} color={remainingBalanceAfterPayment > 0 ? "error.main" : "success.main"}>
-                                                        Rs. {remainingBalanceAfterPayment.toLocaleString()}
+                                                    <Typography variant="subtitle1" fontSize={18} fontWeight={800} color={remainingBalanceAfterPayment > 0 ? "error.main" : "success.main"}>
+                                                        Rs. {formatMoney(remainingBalanceAfterPayment)}
                                                     </Typography>
                                                 </Box>
                                             </Box>
@@ -7092,7 +7720,7 @@ window.onload = function() {
                         return options.filter(c =>
                             (c.name || "").toLowerCase().includes(q) ||
                             (c.measurementNo || "").toLowerCase().includes(q) ||
-                            (c.phone || "").toLowerCase().includes(q) ||
+                            matchesCustomerPhone(c.phone, q) ||
                             (c.address || "").toLowerCase().includes(q)
                         );
                     }}
@@ -7178,11 +7806,11 @@ window.onload = function() {
                             Print Selected ({selectedIds.size})
                         </Button>
                     )}
-                    {canMakeBooking && (
+                    {true && (
                         <Button
                             variant="contained"
                             startIcon={<Plus size={18} />}
-                            onClick={() => setShowForm(true)}
+                            onClick={() => openNewBooking()}
                             sx={{
                                 borderRadius: 2, textTransform: 'none', px: 3, whiteSpace: 'nowrap',
                                 background: 'linear-gradient(135deg, #8b5cf6 0%, #6366f1 100%)',
@@ -7195,6 +7823,46 @@ window.onload = function() {
                     )}
                 </Box>
             </Box>
+
+            <Dialog
+                open={showNewBookingBranchDialog}
+                onClose={() => {
+                    pendingNewBookingCustomer.current = null;
+                    setShowNewBookingBranchDialog(false);
+                }}
+                fullWidth
+                maxWidth="xs"
+            >
+                <DialogTitle>Select Booking Branch</DialogTitle>
+                <DialogContent>
+                    <Typography sx={{ mb: 2, textAlign: "right" }} dir="rtl">
+                        براہ کرم منتخب کریں کہ نئی بکنگ کس برانچ میں بنانی ہے۔
+                    </Typography>
+                    <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                        {allBranches.map(branch => (
+                            <Button
+                                key={branch.id}
+                                variant="outlined"
+                                startIcon={<Store size={18} />}
+                                onClick={() => {
+                                    const customerId = pendingNewBookingCustomer.current;
+                                    pendingNewBookingCustomer.current = null;
+                                    startNewBooking(branch.id, customerId);
+                                }}
+                                sx={{ py: 1.5, textTransform: "none" }}
+                            >
+                                {branch.code} — {branch.name}
+                            </Button>
+                        ))}
+                    </Box>
+                </DialogContent>
+                <DialogActions>
+                    <Button onClick={() => {
+                        pendingNewBookingCustomer.current = null;
+                        setShowNewBookingBranchDialog(false);
+                    }}>Cancel</Button>
+                </DialogActions>
+            </Dialog>
 
             {/* ── Confirmation Status Filter Tabs (Only Cashier & Admin) ── */}
             {canViewCashierQueues && (
@@ -7274,7 +7942,7 @@ window.onload = function() {
                             </TableCell>
                             <TableCell sx={{ fontWeight: 700, color: '#374151' }}>#</TableCell>
                             <TableCell sx={{ fontWeight: 700, color: '#374151' }}>Book Date</TableCell>
-                            <TableCell sx={{ fontWeight: 700, color: '#374151' }}>Customer</TableCell>
+                            <TableCell sx={{ fontWeight: 700, color: '#374151', minWidth: 280 }}>Customer</TableCell>
                             <TableCell sx={{ fontWeight: 700, color: '#374151' }}>Address</TableCell>
                             <TableCell sx={{ fontWeight: 700, color: '#374151' }}>Tailor</TableCell>
                             <TableCell sx={{ fontWeight: 700, color: '#374151' }}>Cutter</TableCell>
@@ -7297,6 +7965,39 @@ window.onload = function() {
                                     <TableCell>
                                         <Typography variant="body2" sx={{ fontFamily: 'monospace', fontWeight: 700, color: '#7c3aed' }}>
                                             #{booking.bookingNumber || booking.id}
+                                            {hasOutdatedMeasurements(booking) && (
+                                                <Box sx={{ mt: 0.5 }}>
+                                                    <Chip
+                                                        size="small"
+                                                        color="error"
+                                                        label="Measurements Outdated"
+                                                        sx={{
+                                                            fontWeight: 700,
+                                                            fontSize: "0.72rem",
+                                                            bgcolor: "#fee2e2",
+                                                            color: "#b91c1c",
+                                                            border: "1px solid #fca5a5"
+                                                        }}
+                                                    />
+                                                    {canRefreshMeasurements && (<Button
+                                                        size="small"
+                                                        color="primary"
+                                                        onClick={e => {
+                                                            e.stopPropagation();
+                                                            setMeasurementRefreshBooking(booking);
+                                                        }}
+                                                        sx={{
+                                                            display: "block",
+                                                            textTransform: "none",
+                                                            fontWeight: 700,
+                                                            px: 0,
+                                                            mt: 0.5
+                                                        }}
+                                                    >
+                                                        Refresh Measurements
+                                                    </Button>)}
+                                                </Box>
+                                            )}
                                         </Typography>
                                         <Chip
                                             label={booking.bookingType === 'SUIT' ? 'Readymade' : 'Stitching'}
@@ -7327,6 +8028,11 @@ window.onload = function() {
                                             </Avatar>
                                             <Box>
                                                 <Typography variant="subtitle2" sx={{ fontWeight: 600, lineHeight: 1.2 }}>{booking.customer?.name}</Typography>
+                                                {booking.customer?.fatherName && (
+                                                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                                                        S/O {booking.customer.fatherName}
+                                                    </Typography>
+                                                )}
                                                 <Typography variant="caption" color="text.secondary">{booking.customer?.phone}</Typography>
                                                 {booking.customer?.address && (
                                                     <Typography variant="caption" color="text.secondary" sx={{ display: 'block', maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={booking.customer.address}>
@@ -7343,9 +8049,29 @@ window.onload = function() {
                                                     </Typography>
                                                 )}
                                                 {booking.billingCustomer && booking.billingCustomer.id !== booking.customerId && (
-                                                    <Typography variant="caption" sx={{ display: 'block', color: '#8b5cf6', fontWeight: 600 }}>
-                                                        Bill: {booking.billingCustomer.name}
-                                                    </Typography>
+                                                    <Box sx={{ mt: 0.75, pt: 0.75, borderTop: '1px dashed #cbd5e1' }}>
+                                                        <Typography variant="caption" sx={{ display: 'block', color: '#7c3aed', fontWeight: 700 }}>
+                                                            Billing Account
+                                                        </Typography>
+                                                        <Typography variant="body2" sx={{ fontWeight: 600, lineHeight: 1.3 }}>
+                                                            {booking.billingCustomer.name}
+                                                            {booking.billingCustomer.measurementNo && (
+                                                                <Box component="span" sx={{ ml: 0.75, color: '#2563eb', fontWeight: 700, whiteSpace: 'nowrap' }}>
+                                                                    M# {booking.billingCustomer.measurementNo}
+                                                                </Box>
+                                                            )}
+                                                        </Typography>
+                                                        {booking.billingCustomer.fatherName && (
+                                                            <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                                                                S/O {booking.billingCustomer.fatherName}
+                                                            </Typography>
+                                                        )}
+                                                        {booking.billingCustomer.address && (
+                                                            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                                                                {booking.billingCustomer.address}
+                                                            </Typography>
+                                                        )}
+                                                    </Box>
                                                 )}
                                             </Box>
                                         </Box>
@@ -7368,14 +8094,14 @@ window.onload = function() {
                                                     <Chip 
                                                         label="+ Tailor" 
                                                         size="small" 
-                                                        onClick={() => handleOpenStaffEdit(booking)} 
+                                                        onClick={() => handleOpenStaffEdit(booking)} disabled={["CANCELLED", "RETURNED"].includes(booking.status)}
                                                         clickable 
                                                         sx={{ height: 20, fontSize: '0.68rem', bgcolor: '#f3f4f6', color: '#6b7280', '&:hover': { bgcolor: '#ede9fe', color: '#7c3aed' } }} 
                                                     />
                                                 )}
                                             </Box>
                                             <Tooltip title="Assign / Edit Tailor & Cutter">
-                                                <IconButton size="small" sx={{ color: '#9ca3af', p: 0.25, '&:hover': { color: '#7c3aed' } }} onClick={() => handleOpenStaffEdit(booking)}>
+                                                <IconButton size="small" sx={{ color: '#9ca3af', p: 0.25, '&:hover': { color: '#7c3aed' } }} onClick={() => handleOpenStaffEdit(booking)} disabled={["CANCELLED", "RETURNED"].includes(booking.status)}>
                                                     <Pencil size={13} />
                                                 </IconButton>
                                             </Tooltip>
@@ -7393,14 +8119,14 @@ window.onload = function() {
                                                     <Chip 
                                                         label="+ Cutter" 
                                                         size="small" 
-                                                        onClick={() => handleOpenStaffEdit(booking)} 
+                                                        onClick={() => handleOpenStaffEdit(booking)} disabled={["CANCELLED", "RETURNED"].includes(booking.status)}
                                                         clickable 
                                                         sx={{ height: 20, fontSize: '0.68rem', bgcolor: '#f3f4f6', color: '#6b7280', '&:hover': { bgcolor: '#fef3c7', color: '#92400e' } }} 
                                                     />
                                                 )}
                                             </Box>
                                             <Tooltip title="Assign / Edit Tailor & Cutter">
-                                                <IconButton size="small" sx={{ color: '#9ca3af', p: 0.25, '&:hover': { color: '#d97706' } }} onClick={() => handleOpenStaffEdit(booking)}>
+                                                <IconButton size="small" sx={{ color: '#9ca3af', p: 0.25, '&:hover': { color: '#d97706' } }} onClick={() => handleOpenStaffEdit(booking)} disabled={["CANCELLED", "RETURNED"].includes(booking.status)}>
                                                     <Pencil size={13} />
                                                 </IconButton>
                                             </Tooltip>
@@ -7411,12 +8137,12 @@ window.onload = function() {
                                         {(() => {
                                             const stitchItems = (booking.items || []).filter(i => !i.productId);
                                             const prodItems = (booking.items || []).filter(i => !!i.productId);
-                                            const totalSuitQty = stitchItems.reduce((s, i) => s + (parseFloat(i.quantity) || 1), 0);
-                                            const deliveredQty = stitchItems.filter(i => i.itemStatus === "DELIVERED").reduce((s, i) => s + (parseFloat(i.quantity) || 1), 0);
+                                            const totalSuitQty = stitchItems.reduce((s, i) => s + activeSuitQuantity(i), 0);
+                                            const deliveredQty = stitchItems.filter(i => i.itemStatus === "DELIVERED").reduce((s, i) => s + activeSuitQuantity(i), 0);
                                             const remainingQty = Math.max(0, totalSuitQty - deliveredQty);
                                             const isClosed = totalSuitQty > 0 && remainingQty === 0;
 
-                                            const prodQty = prodItems.reduce((s, i) => s + (parseFloat(i.quantity) || 1), 0);
+                                            const prodQty = prodItems.reduce((s, i) => s + activeSuitQuantity(i), 0);
 
                                             return (
                                                 <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.4 }}>
@@ -7478,10 +8204,26 @@ window.onload = function() {
                                                     }}
                                                 />
                                             ) : (() => {
+                                                if (["CANCELLED", "RETURNED"].includes(booking.status)) {
+                                                    return (
+                                                        <Chip
+                                                            label={booking.status}
+                                                            size="small"
+                                                            sx={{
+                                                                bgcolor: "#fee2e2",
+                                                                color: "#b91c1c",
+                                                                border: "1px solid #fca5a5",
+                                                                fontWeight: 800,
+                                                                alignSelf: "flex-start"
+                                                            }}
+                                                        />
+                                                    );
+                                                }
+
                                                 const isLocked = isBookingClosedAndPaid(booking);
                                                 const stitchItems = (booking.items || []).filter(i => !i.productId);
-                                                const totalSuitQty = stitchItems.reduce((s, i) => s + (parseFloat(i.quantity) || 1), 0);
-                                                const deliveredQty = stitchItems.filter(i => i.itemStatus === "DELIVERED").reduce((s, i) => s + (parseFloat(i.quantity) || 1), 0);
+                                                const totalSuitQty = stitchItems.reduce((s, i) => s + activeSuitQuantity(i), 0);
+                                                const deliveredQty = stitchItems.filter(i => i.itemStatus === "DELIVERED").reduce((s, i) => s + activeSuitQuantity(i), 0);
                                                 const remainingSuitQty = Math.max(0, totalSuitQty - deliveredQty);
                                                 const hasPendingSuits = stitchItems.length > 0 && remainingSuitQty > 0;
 
@@ -7504,7 +8246,7 @@ window.onload = function() {
                                                             const isClosing = s.value === "COMPLETED" || s.value === "PAID" || s.value === "TRANSFERRED_TO_LEDGER";
                                                             const isDisabled = isClosing && hasPendingSuits;
                                                             return (
-                                                                <MenuItem key={s.value} value={s.value} disabled={isDisabled} sx={{ fontSize: '0.82rem' }}>
+                                                                <MenuItem key={s.value} value={s.value} disabled={isDisabled || s.value === "CANCELLED"} sx={{ fontSize: '0.82rem' }}>
                                                                     {s.label}{isDisabled ? " (Suits Pending)" : ""}
                                                                 </MenuItem>
                                                             );
@@ -7514,8 +8256,8 @@ window.onload = function() {
                                             })()}
                                             {(() => {
                                                 const stitchItems = (booking.items || []).filter(i => !i.productId);
-                                                const totalSuitQty = stitchItems.reduce((s, i) => s + (parseFloat(i.quantity) || 1), 0);
-                                                const deliveredQty = stitchItems.filter(i => i.itemStatus === "DELIVERED").reduce((s, i) => s + (parseFloat(i.quantity) || 1), 0);
+                                                const totalSuitQty = stitchItems.reduce((s, i) => s + activeSuitQuantity(i), 0);
+                                                const deliveredQty = stitchItems.filter(i => i.itemStatus === "DELIVERED").reduce((s, i) => s + activeSuitQuantity(i), 0);
                                                 const remainingQty = Math.max(0, totalSuitQty - deliveredQty);
                                                 if (totalSuitQty > 0 && remainingQty === 0) {
                                                     return (
@@ -7618,9 +8360,35 @@ window.onload = function() {
                                             <Tooltip title="View Details">
                                                 <IconButton size="small" sx={{ color: '#3b82f6' }} onClick={() => handleViewBooking(booking)}><Eye size={17} /></IconButton>
                                             </Tooltip>
-                                            <Tooltip title="Edit Booking">
-                                                <IconButton size="small" sx={{ color: '#f59e0b' }} onClick={() => handleEdit(booking)}><Pencil size={17} /></IconButton>
-                                            </Tooltip>
+                                            {canView && booking.isConfirmed && booking.historyCount > 0 && (
+
+    <Button
+        size="small"
+        title={`View history (${booking.historyCount})`}
+        aria-label={`View history (${booking.historyCount})`}
+        onClick={() => handleBookingHistory(booking)}
+        sx={{
+            minWidth: 32,
+            width: 32,
+            height: 32,
+            p: 0.5,
+            borderRadius: "50%",
+            color: booking.historyHasWarning
+                ? "error.main"
+                : "#2563eb"
+        }}
+    >
+        <BookingHistoryIcon size={20} strokeWidth={2} />
+    </Button>
+
+                                            )}
+                                            {canEdit &&
+                                                !["CANCELLED", "RETURNED"].includes(booking.status) &&
+                                                !isBookingClosedAndPaid(booking) && (
+                                                <Tooltip title="Edit Booking">
+                                                    <IconButton size="small" sx={{ color: '#f59e0b' }} onClick={() => handleEdit(booking)}><Pencil size={17} /></IconButton>
+                                                </Tooltip>
+                                            )}
                                             {booking.isConfirmed !== false && (() => {
                                                 const rem = parseFloat(booking.remainingAmount || 0);
                                                 const adv = parseFloat(booking.advanceAmount || 0);
@@ -7628,8 +8396,8 @@ window.onload = function() {
                                                 const isPaymentClear = rem <= 0 || (adv >= total && total > 0) || booking.billStatus === "Clear" || booking.billStatus === "Clear Bill" || booking.status === "PAID";
 
                                                 const stitchingItems = (booking.items || []).filter(i => !i.productId);
-                                                const totalSuits = stitchingItems.reduce((sum, i) => sum + (parseFloat(i.quantity) || 1), 0);
-                                                const deliveredSuits = stitchingItems.filter(i => i.itemStatus === "DELIVERED").reduce((sum, i) => sum + (parseFloat(i.quantity) || 1), 0);
+                                                const totalSuits = stitchingItems.reduce((sum, i) => sum + activeSuitQuantity(i), 0);
+                                                const deliveredSuits = stitchingItems.filter(i => i.itemStatus === "DELIVERED").reduce((sum, i) => sum + activeSuitQuantity(i), 0);
                                                 const hasPendingSuits = totalSuits > deliveredSuits;
 
                                                 if (isPaymentClear && hasPendingSuits) {
@@ -7644,6 +8412,7 @@ window.onload = function() {
                                                                     '&:hover': { bgcolor: '#d1fae5' }
                                                                 }} 
                                                                 onClick={() => handleOpenPayDialog(booking)}
+                                                                disabled={["CANCELLED", "RETURNED"].includes(booking.status)}
                                                             >
                                                                 <PackageCheck size={17} />
                                                             </IconButton>
@@ -7651,7 +8420,7 @@ window.onload = function() {
                                                     );
                                                 }
 
-                                                if (!canViewCashierQueues) {
+                                                if (!canReceivePayment) {
                                                     return null;
                                                 }
 
@@ -7660,7 +8429,7 @@ window.onload = function() {
                                                         <span>
                                                             <IconButton 
                                                                 size="small" 
-                                                                disabled={isPaymentClear && !hasPendingSuits}
+                                                                disabled={(isPaymentClear && !hasPendingSuits) || ["CANCELLED", "RETURNED"].includes(booking.status)}
                                                                 sx={{ 
                                                                     color: (isPaymentClear && !hasPendingSuits) ? '#cbd5e1' : '#10b981',
                                                                     '&.Mui-disabled': {
@@ -7678,7 +8447,8 @@ window.onload = function() {
                                             <Tooltip title="Print">
                                                 <IconButton size="small" color="primary" onClick={() => handlePrintClick(booking)}><Printer size={17} /></IconButton>
                                             </Tooltip>
-                                            {isAdmin && (
+                                            {isAdmin && booking.isConfirmed === false &&
+                                                !["CANCELLED", "RETURNED"].includes(booking.status) && (
                                                 <Tooltip title="Delete Booking">
                                                     <IconButton size="small" color="error" onClick={() => handleDelete(booking.id)}><Trash2 size={17} /></IconButton>
                                                 </Tooltip>
@@ -7715,7 +8485,364 @@ window.onload = function() {
                 />
             </TableContainer>
 
+            {measurementRefreshBooking && (
+                <MeasurementSyncDialog
+                    customerId={measurementRefreshBooking.customerId}
+                    branchId={
+                        measurementRefreshBooking.branchId ??
+                        (selectedBranchId !== "ALL"
+                            ? Number(selectedBranchId)
+                            : null)
+                    }
+                    bookingId={measurementRefreshBooking.id}
+                    onClose={() => setMeasurementRefreshBooking(null)}
+                    onUpdated={async result => {
+                        setShowForm(false);
+                        resetForm();
+                        setSuccessMessage(
+                            `${result.updatedSuits} suits updated successfully.`
+                        );
+                        await loadBookingsData(
+                            filterDateFrom,
+                            filterDateTo,
+                            searchQuery,
+                            filterDeliveryFrom,
+                            filterDeliveryTo,
+                            filterCustomerId,
+                            selectedBranchId
+                        );
+                    }}
+                />
+            )}
+
             {/* ── Inline Staff Edit Dialog ── */}
+            <Dialog open={historyOpen} onClose={() => setHistoryOpen(false)} maxWidth="md" fullWidth>
+                <DialogTitle>Booking History — {historyTitle}</DialogTitle>
+                <DialogContent dividers>
+                    <p>{historyMessage}</p>
+                    {historyRows.map(row => row.eventType === "MEASUREMENT_UPDATE" ? (
+                        <Box key={row.id} sx={{
+                            p: 2, mb: 2,
+                            border: "1px solid #f59e0b",
+                            borderRadius: 2
+                        }}>
+                            <Typography fontWeight={800} color="warning.main">
+                                Measurements Updated
+                            </Typography>
+                            <Typography dir="rtl">
+                                گاہک کے نئے ناپ باقی سوٹوں پر لاگو کیے گئے۔
+                            </Typography>
+                            <Typography fontSize={14}>
+                                Updated by: {row.editorName}
+                            </Typography>
+                            <Typography fontSize={13}>
+                                {new Date(row.createdAt).toLocaleString(
+                                    "en-PK", { timeZone: "Asia/Karachi" }
+                                )}
+                            </Typography>
+                            <Typography fontWeight={600}>
+                                Suits updated: {row.updatedSuits}
+                            </Typography>
+
+                            {(row.beforeData || []).map(before => {
+                                const after = (row.afterData || []).find(
+                                    item => item.itemId === before.itemId
+                                );
+
+                                if (!after) return null;
+
+                                const fields = Object.keys(
+                                    before.measurements || {}
+                                ).filter(key =>
+                                    before.measurements[key] !==
+                                    after.measurements?.[key]
+                                );
+
+                                return (
+                                    <Box key={before.itemId} sx={{ mt: 2 }}>
+                                        <Typography fontWeight={600}>
+                                            Quantity: {before.quantity}
+                                        </Typography>
+                                        {fields.map(key => (
+                                            <Typography key={key} fontSize={14}>
+                                                {key.replaceAll("_", " ")}:
+                                                {" "}
+                                                {before.measurements[key] ?? "—"}
+                                                {" → "}
+                                                {after.measurements?.[key] ?? "—"}
+                                            </Typography>
+                                        ))}
+                                    </Box>
+                                );
+                            })}
+                        </Box>
+                    ) : row.eventType === "PAYMENT_VOID" ? (
+                        <Box key={row.id} sx={{
+                            p: 2,
+                            mb: 2,
+                            border: "1px solid #fecaca",
+                            borderRadius: 2,
+                            bgcolor: "#fffafa"
+                        }}>
+                            <Typography fontWeight={800}
+                                fontSize={16} color="error.main">
+                                Payment Voided
+                            </Typography>
+
+                            <Typography fontWeight={600}>
+                                Receipt: {row.receiptNo}
+                            </Typography>
+
+                            <Typography fontSize={13} color="text.secondary">
+                                {new Date(row.createdAt).toLocaleString(
+                                    "en-PK", {timeZone: "Asia/Karachi"}
+                                )}
+                            </Typography>
+
+                            <Typography fontSize={14}>
+                                Voided by: {row.editorName}
+                            </Typography>
+
+                            <Divider sx={{ my: 1.5 }} />
+
+                            <Typography fontWeight={700} color="error.main">
+                                Original Receipt: Rs. {Number(row.originalAmount).toLocaleString("en-PK")}
+                            </Typography>
+
+                            {row.bookingAmount != null && (
+                                <Typography fontWeight={600}>
+                                    Booking Payment: Rs. {Number(row.bookingAmount).toLocaleString("en-PK")}
+                                </Typography>
+                            )}
+
+                            <Typography fontWeight={700}>
+                                {row.voidType === "RESTORE_BALANCE"
+                                    ? "Void & Restore Customer Balance"
+                                    : "Void & Keep Customer Balance"}
+                            </Typography>
+
+                            <Typography fontSize={14} sx={{ mt: 1 }}>
+                                Customer Balance: Rs. {Number(row.customerBalanceBefore).toLocaleString("en-PK")}
+                                {" → Rs. "}
+                                {Number(row.customerBalanceAfter).toLocaleString("en-PK")}
+                            </Typography>
+
+                            <Typography fontSize={14} sx={{ mt: 1 }}>
+                                Reason: {row.reason}
+                            </Typography>
+                        </Box>
+                    ) : row.eventType === "SALE_RETURN" ? (
+                        <Box key={row.id} sx={{
+                            p: 2,
+                            mb: 2,
+                            border: "1px solid #fecaca",
+                            borderRadius: 2,
+                            bgcolor: "#fffafa"
+                        }}>
+                            <Typography fontWeight={800}
+                                fontSize={16} color="error.main">
+                                Sale Return / Cancellation
+                            </Typography>
+
+                            <Typography fontWeight={600}>
+                                {row.returnNumber}
+                            </Typography>
+
+                            <Typography fontSize={13} color="text.secondary">
+                                {new Date(row.createdAt).toLocaleString(
+                                    "en-PK", {timeZone: "Asia/Karachi"}
+                                )}
+                            </Typography>
+
+                            <Typography fontSize={14}>
+                                Processed by: {row.editorName}
+                            </Typography>
+
+                            <Divider sx={{ my: 1.5 }} />
+
+                            {(row.items || []).map(item => (
+                                <Box key={item.id} sx={{
+                                    display: "flex",
+                                    justifyContent: "space-between",
+                                    gap: 2,
+                                    py: 0.75
+                                }}>
+                                    <Box>
+                                        <Typography fontWeight={600}>
+                                            {item.name}
+                                        </Typography>
+                                        <Typography fontSize={13}
+                                            color="error.main">
+                                            {item.productId
+                                                ? "Returned"
+                                                : "Cancelled"} Qty: {Number(item.quantity)}
+                                        </Typography>
+                                    </Box>
+
+                                    <Typography fontWeight={700}>
+                                        Rs. {Number(item.totalPrice).toLocaleString("en-PK")}
+                                    </Typography>
+                                </Box>
+                            ))}
+
+                            <Divider sx={{ my: 1.5 }} />
+
+                            <Typography fontWeight={700}>
+                                Return Value: Rs. {Number(row.returnAmount).toLocaleString("en-PK")}
+                            </Typography>
+
+                            <Typography fontWeight={700}
+                                color="error.main">
+                                Cash Refunded: {row.cashRefundAmount == null
+                                    ? "Not recorded"
+                                    : `Rs. ${Number(row.cashRefundAmount).toLocaleString("en-PK")}`}
+                            </Typography>
+
+                            {row.notes && (
+                                <Typography sx={{ mt: 1 }} fontSize={14}>
+                                    Reason / Notes: {row.notes}
+                                </Typography>
+                            )}
+                        </Box>
+                    ) : (
+                        <div key={row.id} style={{borderBottom: "1px solid #ddd", padding: 12}}>
+                            <Typography fontWeight={800} fontSize={16}
+                                color="primary.main">
+                                Booking Edited
+                            </Typography>
+                            <strong>{row.editorName}</strong>
+                            <p>{new Date(row.createdAt).toLocaleString("en-PK", {timeZone: "Asia/Karachi"})}</p>
+                            <p>Bill: Rs. {row.previousTotal} → {row.revisedTotal}</p>
+                            <p>Discount: Rs. {row.previousDiscount} → {row.revisedDiscount}</p>
+                            <p>Adjustment: Rs. {row.adjustment}</p>
+                            <p>Billing Account: {row.billingCustomerId}</p>
+                            {(() => {
+                                const changes = getBookingHistoryChanges(
+                                    row.beforeData, row.afterData
+                                );
+
+                                const renderChanges = (entries) => (
+                                    <Box sx={{ overflowX: "auto", mb: 2 }}>
+                                        <Box component="table" sx={{
+                                            width: "100%",
+                                            borderCollapse: "collapse",
+                                            fontSize: 13,
+                                            "& th, & td": {
+                                                p: 1,
+                                                borderBottom: "1px solid",
+                                                borderColor: "divider",
+                                                textAlign: "left",
+                                                overflowWrap: "anywhere"
+                                            }
+                                        }}>
+                                            <thead>
+                                                <tr>
+                                                    <th>Changed Field</th>
+                                                    <th>Previous</th>
+                                                    <th>Revised</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {entries.map((entry, index) => (
+                                                    <tr key={index}>
+                                                        <td>{entry.field}</td>
+                                                        <td style={{color: "#b91c1c"}}>
+                                                            {entry.before}
+                                                        </td>
+                                                        <td style={{color: "#15803d", fontWeight: 600}}>
+                                                            {entry.after}
+                                                        </td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </Box>
+                                    </Box>
+                                );
+
+                                return (
+                                    <Box sx={{ mt: 2 }}>
+                                        {changes.incomplete && (
+                                            <Typography color="warning.main" fontSize={13}>
+                                                Complete historical details are unavailable.
+                                            </Typography>
+                                        )}
+
+                                        {changes.bookingChanges.length > 0 && (
+                                            <>
+                                                <Typography fontWeight={700} sx={{ mb: 1 }}>
+                                                    Booking Changes
+                                                </Typography>
+                                                {renderChanges(changes.bookingChanges)}
+                                            </>
+                                        )}
+
+                                        {changes.modified.map((item, index) => (
+                                            <Box key={index} sx={{ mb: 2 }}>
+                                                <Typography fontWeight={700} color="primary.main">
+                                                    Modified: {item.name}
+                                                </Typography>
+                                                {renderChanges(item.changes)}
+                                            </Box>
+                                        ))}
+
+                                        {changes.removed.map((item, index) => (
+                                            <Box key={`removed-${index}`} sx={{
+                                                bgcolor: "#fef2f2",
+                                                border: "1px solid #fecaca",
+                                                borderRadius: 1,
+                                                p: 1.5,
+                                                mb: 1
+                                            }}>
+                                                <Typography fontWeight={700} color="error.main">
+                                                    Removed: {item.name}
+                                                </Typography>
+                                                <Typography fontSize={13} color="#991b1b">
+                                                    Quantity: {item.quantity}
+                                                    {" | Amount: Rs. "}
+                                                    {Number(item.totalPrice).toLocaleString("en-PK")}
+                                                </Typography>
+                                            </Box>
+                                        ))}
+
+                                        {changes.added.map((item, index) => (
+                                            <Box key={`added-${index}`} sx={{
+                                                bgcolor: "#f0fdf4",
+                                                border: "1px solid #bbf7d0",
+                                                borderRadius: 1,
+                                                p: 1.5,
+                                                mb: 1
+                                            }}>
+                                                <Typography fontWeight={700} color="#15803d">
+                                                    Added: {item.name}
+                                                </Typography>
+                                                <Typography fontSize={13} color="#166534">
+                                                    Quantity: {item.quantity}
+                                                    {" | Amount: Rs. "}
+                                                    {Number(item.totalPrice).toLocaleString("en-PK")}
+                                                </Typography>
+                                            </Box>
+                                        ))}
+
+                                        {!changes.incomplete &&
+                                            !changes.bookingChanges.length &&
+                                            !changes.modified.length &&
+                                            !changes.added.length &&
+                                            !changes.removed.length && (
+                                                <Typography color="text.secondary" fontSize={13}>
+                                                    No changes in the displayed booking fields.
+                                                </Typography>
+                                            )}
+                                    </Box>
+                                );
+                            })()}
+                        </div>
+                    ))}
+                </DialogContent>
+                <DialogActions>
+                    <Button onClick={() => setHistoryOpen(false)}>Close</Button>
+                </DialogActions>
+            </Dialog>
+
             <Dialog open={staffEditOpen} onClose={() => setStaffEditOpen(false)} maxWidth="sm" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
                 <DialogTitle sx={{ fontWeight: 700, borderBottom: '1px solid', borderColor: 'divider', pb: 2 }}>
                     <Box>
@@ -7830,7 +8957,17 @@ window.onload = function() {
                                             <Box sx={{ mt: 1, pt: 1, borderTop: '1px dashed #e5e7eb' }}>
                                                 <Typography variant="caption" color="#8b5cf6" fontWeight={700}>Billing Account</Typography>
                                                 <Typography variant="body2"><strong>Name:</strong> {selectedBooking.billingCustomer.name}</Typography>
-                                                <Typography variant="body2"><strong>Phone:</strong> {selectedBooking.billingCustomer.phone}</Typography>
+                                                {selectedBooking.billingCustomer.fatherName && (
+                                                    <Typography variant="body2"><strong>Father Name:</strong> {selectedBooking.billingCustomer.fatherName}</Typography>
+                                                )}
+                                                {selectedBooking.billingCustomer.measurementNo && (
+                                                    <Typography variant="body2" sx={{ color: '#2563eb', fontWeight: 600 }}>
+                                                        M# {selectedBooking.billingCustomer.measurementNo}
+                                                    </Typography>
+                                                )}
+                                                {selectedBooking.billingCustomer.address && (
+                                                    <Typography variant="body2"><strong>Address:</strong> {selectedBooking.billingCustomer.address}</Typography>
+                                                )}
                                             </Box>
                                         )}
                                     </Card>
@@ -7907,7 +9044,7 @@ window.onload = function() {
                                                             <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
                                                                 {item.selectedOptions.map(so => (
                                                                     <Chip key={so.id} size="small"
-                                                                        label={`${so.stitchingOption?.name} – Rs.${parseFloat(so.price).toLocaleString()}`}
+                                                                        label={`${so.stitchingOption?.name} – Rs.${formatMoney(parseFloat(so.price))}`}
                                                                         sx={{ bgcolor: '#f5f3ff', color: '#7c3aed', fontSize: '0.7rem', height: 20 }} />
                                                                 ))}
                                                             </Box>
@@ -7936,15 +9073,15 @@ window.onload = function() {
                                 <Box sx={{ width: 250 }}>
                                     <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 1 }}>
                                         <Typography variant="body2">Total Amount:</Typography>
-                                        <Typography variant="body2" fontWeight="bold">Rs. {parseFloat(selectedBooking.totalAmount).toFixed(2)}</Typography>
+                                        <Typography variant="body1" fontSize={16} fontWeight="bold">Rs. {formatMoney(selectedBooking.totalAmount)}</Typography>
                                     </Box>
                                     <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 1 }}>
                                         <Typography variant="body2">Advance:</Typography>
-                                        <Typography variant="body2" fontWeight="bold">Rs. {parseFloat(selectedBooking.advanceAmount).toFixed(2)}</Typography>
+                                        <Typography variant="body1" fontSize={16} fontWeight="bold">Rs. {formatMoney(selectedBooking.advanceAmount)}</Typography>
                                     </Box>
                                     <Box sx={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid #ddd', pt: 1 }}>
                                         <Typography variant="body2">Remaining:</Typography>
-                                        <Typography variant="body2" fontWeight="bold" color={parseFloat(selectedBooking.remainingAmount || 0) <= 0 ? "success.main" : "error"}>Rs. {parseFloat(selectedBooking.remainingAmount).toFixed(2)}</Typography>
+                                        <Typography variant="body1" fontSize={16} fontWeight="bold" color={parseFloat(selectedBooking.remainingAmount || 0) <= 0 ? "success.main" : "error"}>Rs. {formatMoney(selectedBooking.remainingAmount)}</Typography>
                                     </Box>
                                 </Box>
                             </Box>
@@ -7984,7 +9121,7 @@ window.onload = function() {
                                                         </TableCell>
                                                         <TableCell sx={{ fontSize: '0.82rem' }}>{entry.description}</TableCell>
                                                         <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.85rem', color: entry.type === 'CREDIT' ? '#15803d' : '#0f172a' }}>
-                                                            Rs. {parseFloat(entry.amount || 0).toLocaleString()}
+                                                            Rs. {formatMoney(parseFloat(entry.amount || 0))}
                                                         </TableCell>
                                                     </TableRow>
                                                 ))}

@@ -1,3 +1,6 @@
+import { getSavedReceivingClassification } from "@/lib/getSavedReceivingClassification";
+import { phoneSearchConditions } from "@/lib/customerPhoneSearch.mjs";
+
 /**
  * Helper to compute receiving breakdown according to the business logic:
  * "Developer Notes - Receiving Logic:
@@ -5,11 +8,31 @@
  *  Formula:
  *  Total Receiving = Product Receiving + Stitching Receiving + Ledger Receiving.
  *  Sale returns:
- *  Subtracted from Total Receiving, Product Receiving, and Cash/Bank."
+ *  Only monetary refunds are subtracted from receiving totals."
  */
+
+export function getActualRefundAmount(ret) {
+    const mode = String(ret.paymentMode || "").toUpperCase();
+
+    if (!["CASH", "BANK"].includes(mode)) {
+        return 0;
+    }
+
+    // New returns: use the actual monetary refund.
+    // Historical returns: preserve the recorded refund.
+    return Number(ret.cashRefundAmount ?? ret.totalAmount ?? 0);
+}
 
 export function buildSaleReturnWhere(baseWhere = {}, search = "") {
     const saleReturnWhere = {
+        paymentMode: { in: ["CASH", "BANK"] },
+        OR: [
+            { cashRefundAmount: { gt: 0 } },
+            {
+                cashRefundAmount: null,
+                totalAmount: { gt: 0 }
+            }
+        ],
         customer: {
             name: { not: "Cash Account" }
         }
@@ -32,9 +55,10 @@ export function buildSaleReturnWhere(baseWhere = {}, search = "") {
                 customer: {
                     OR: [
                         { name: { contains: q } },
-                        { phone: { contains: q } },
+                        ...phoneSearchConditions(q),
                         { code: { contains: q } },
                         { fatherName: { contains: q } },
+                        { measurementNo: { contains: q } },
                         { address: { contains: q } }
                     ]
                 }
@@ -43,6 +67,7 @@ export function buildSaleReturnWhere(baseWhere = {}, search = "") {
         const searchNum = parseFloat(q.replace(/[^0-9.]/g, ""));
         if (!isNaN(searchNum) && searchNum > 0) {
             searchOr.push({ totalAmount: searchNum });
+            searchOr.push({ cashRefundAmount: searchNum });
         }
         const cleanRet = q.replace(/^(RET|TR|REC|TXN)-?/i, "").trim();
         const retNum = parseInt(cleanRet, 10);
@@ -56,11 +81,13 @@ export function buildSaleReturnWhere(baseWhere = {}, search = "") {
 }
 
 export function mapSaleReturnToTransaction(ret) {
-    const amtNum = parseFloat(ret.totalAmount ? ret.totalAmount.toString() : 0);
+    const amtNum = getActualRefundAmount(ret);
     const negativeAmt = -Math.abs(amtNum);
     const exactDate = ret.createdAt || ret.returnDate || new Date();
     const d = new Date(exactDate);
-    const formattedDate = d.toLocaleDateString("en-GB", {
+    const formattedDate = new Date(
+        ret.returnDate || exactDate
+    ).toLocaleDateString("en-GB", {
         timeZone: "Asia/Karachi",
         day: "2-digit",
         month: "2-digit",
@@ -75,16 +102,9 @@ export function mapSaleReturnToTransaction(ret) {
 
     const simpleId = `RET-${String(ret.id).padStart(4, "0")}`;
 
-    let accountOver = "";
-    if (ret.customer?.phone && ret.customer.phone.trim().length >= 4) {
-        accountOver = `over ${ret.customer.phone.trim().slice(-4)}`;
-    } else if (ret.customer?.code) {
-        accountOver = `over ${ret.customer.code.replace(/^CUST-/i, "")}`;
-    } else if (ret.customer?.id) {
-        accountOver = `over ${ret.customer.id}`;
-    } else {
-        accountOver = "over --";
-    }
+    const fatherName = ret.customer?.fatherName || "";
+    const measurementNo = ret.customer?.measurementNo || "";
+    const accountOver = [fatherName ? `S/O ${fatherName}` : "", `M# ${measurementNo || "—"}`].filter(Boolean).join(" · ");
 
     const itemsSummary = (ret.items || [])
         .map(i => `${i.product?.name || 'Product'} (x${i.quantity})`)
@@ -115,6 +135,8 @@ export function mapSaleReturnToTransaction(ret) {
         sourceRef: `Return #${simpleId}`,
         accountName: ret.customer?.name || "Customer",
         accountOver,
+        fatherName,
+        measurementNo,
         address: ret.customer?.address || "",
         description: actualDescription,
         rawDescription: ret.notes || "",
@@ -125,8 +147,10 @@ export function mapSaleReturnToTransaction(ret) {
         stitchingAmount: 0,
         ledgerAmount: 0,
         pendingBalance: 0,
-        bookingId: null,
+        bookingId: ret.bookingId ?? null,
         bookingNumber: null,
+        returnValue: Number(ret.totalAmount || 0),
+        cashRefundAmount: amtNum,
         customerId: ret.customerId,
         receivingId: null,
         branch: ret.branch ? { id: ret.branch.id, name: ret.branch.name, code: ret.branch.code } : null
@@ -136,14 +160,33 @@ export function mapSaleReturnToTransaction(ret) {
 export async function calculateReceivingSummary(prisma, baseWhere, search = "") {
     // 1. Fetch matching receivings
     const receivings = await prisma.receiving.findMany({
-        where: baseWhere,
+        where: { ...baseWhere, voidedAt: null },
         select: {
             id: true,
             amount: true,
             bookingId: true,
             receivingDate: true,
             paymentMode: true,
-            source: true
+            bankId: true,
+            customerId: true,
+            source: true,
+            classificationVersion: true,
+            productReceivingAmount: true,
+            stitchingReceivingAmount: true,
+            unclassifiedReceivingAmount: true,
+            ledgerEntries: {
+                where: { type: "DEBIT" },
+                select: {
+                    amount: true,
+                    customerId: true,
+                    customer: {
+                        select: {
+                            code: true,
+                            name: true
+                        }
+                    }
+                }
+            }
         },
         orderBy: [
             { receivingDate: "desc" },
@@ -163,6 +206,10 @@ export async function calculateReceivingSummary(prisma, baseWhere, search = "") 
                 select: { totalPrice: true }
             },
             receivings: {
+                where: {
+                    voidedAt: null,
+                    classificationVersion: null
+                },
                 select: { id: true, amount: true, receivingDate: true, source: true },
                 orderBy: [
                     { receivingDate: "asc" },
@@ -182,6 +229,7 @@ export async function calculateReceivingSummary(prisma, baseWhere, search = "") 
         let productRemaining = productTotal;
 
         for (const rec of b.receivings) {
+
             if ((rec.source || "").toUpperCase() === "TRANSFER") {
                 continue;
             }
@@ -198,6 +246,16 @@ export async function calculateReceivingSummary(prisma, baseWhere, search = "") 
         }
     }
 
+    const savedClassifications =
+        await getSavedReceivingClassification(prisma, receivings);
+
+    for (const [id, classification] of savedClassifications) {
+        bookingAllocationMap.set(id, classification);
+    }
+
+    let unclassifiedReceivingAmount = 0;
+    let unclassifiedReceivingCount = 0;
+
     let totalAmount = 0;
     let totalCount = 0;
     let prodAmount = 0;
@@ -208,6 +266,9 @@ export async function calculateReceivingSummary(prisma, baseWhere, search = "") 
     let ledgerCount = 0;
     let cashAmount = 0;
     let bankAmount = 0;
+    let unclassifiedAmount = 0;
+    let unclassifiedCount = 0;
+
 
     for (const rec of receivings) {
         if ((rec.source || "").toUpperCase() === "TRANSFER") {
@@ -218,13 +279,81 @@ export async function calculateReceivingSummary(prisma, baseWhere, search = "") 
         const amt = parseFloat(rec.amount || 0);
         totalAmount += amt;
 
-        if ((rec.paymentMode || "").toUpperCase() === "BANK") {
+        const mode = (rec.paymentMode || "").toUpperCase();
+
+        if (mode === "BANK") {
             bankAmount += amt;
-        } else {
+        } else if (mode === "CASH") {
             cashAmount += amt;
+        } else if (mode === "BOTH") {
+            let cash = 0;
+            let bank = 0;
+            let unknown = false;
+
+            for (const entry of rec.ledgerEntries) {
+                if (entry.customerId === rec.customerId) {
+                    unknown = true;
+                    continue;
+                }
+
+                const value = Math.round(Number(entry.amount) * 100);
+
+                if (!Number.isSafeInteger(value) || value <= 0) {
+                    unknown = true;
+                    continue;
+                }
+
+                if (
+                    entry.customer.name === "Cash Account" &&
+                    ["CASH-001", "CASH-SYS-001"].includes(
+                        entry.customer.code
+                    )
+                ) {
+                    cash += value;
+                } else if (
+                    rec.bankId &&
+                    entry.customer.code === `BANK-${rec.bankId}` &&
+                    entry.customer.name.startsWith("Bank Account -")
+                ) {
+                    bank += value;
+                } else {
+                    unknown = true;
+                }
+            }
+
+            if (
+                !unknown &&
+                cash > 0 &&
+                bank > 0 &&
+                cash + bank === Math.round(amt * 100)
+            ) {
+                cashAmount += cash / 100;
+                bankAmount += bank / 100;
+            } else {
+                unclassifiedAmount += amt;
+                unclassifiedCount++;
+            }
+        } else {
+            unclassifiedAmount += amt;
+            unclassifiedCount++;
         }
 
-        if (!rec.bookingId) {
+        if (savedClassifications.has(rec.id)) {
+            const alloc = savedClassifications.get(rec.id);
+
+            prodAmount += alloc.productAmount;
+            stitchAmount += alloc.stitchingAmount;
+
+            unclassifiedReceivingAmount +=
+                alloc.unclassifiedReceivingAmount;
+
+            if (alloc.productAmount > 0) prodCount++;
+            if (alloc.stitchingAmount > 0) stitchCount++;
+
+            if (alloc.unclassifiedReceivingAmount > 0) {
+                unclassifiedReceivingCount++;
+            }
+        } else if (!rec.bookingId) {
             ledgerAmount += amt;
             ledgerCount++;
         } else {
@@ -243,6 +372,7 @@ export async function calculateReceivingSummary(prisma, baseWhere, search = "") 
         select: {
             id: true,
             totalAmount: true,
+            cashRefundAmount: true,
             paymentMode: true,
             returnDate: true
         }
@@ -254,7 +384,7 @@ export async function calculateReceivingSummary(prisma, baseWhere, search = "") 
     const returnCount = saleReturns.length;
 
     for (const ret of saleReturns) {
-        const amt = parseFloat(ret.totalAmount || 0);
+        const amt = getActualRefundAmount(ret);
         returnTotalAmount += amt;
         if ((ret.paymentMode || "").toUpperCase() === "BANK") {
             returnBankAmount += amt;
@@ -278,6 +408,14 @@ export async function calculateReceivingSummary(prisma, baseWhere, search = "") 
             ledger: { amount: ledgerAmount, count: ledgerCount },
             cash: { amount: finalCashAmount, count: 0 },
             bank: { amount: finalBankAmount, count: 0 },
+            unclassifiedReceiving: {
+                amount: unclassifiedReceivingAmount,
+                count: unclassifiedReceivingCount
+            },
+            unclassified: {
+                amount: unclassifiedAmount,
+                count: unclassifiedCount
+            },
             returns: { amount: returnTotalAmount, count: returnCount }
         },
         bookingAllocationMap

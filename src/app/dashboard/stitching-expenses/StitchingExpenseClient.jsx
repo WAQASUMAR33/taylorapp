@@ -1,5 +1,7 @@
 "use client";
 
+import { formatMoney } from "@/lib/formatMoney.mjs";
+
 import { useState, useMemo, useEffect } from "react";
 import { useSession } from "next-auth/react";
 import { checkPermission } from "@/lib/permissions";
@@ -364,7 +366,7 @@ export default function StitchingExpenseClient({ initialExpenses, expenseTitles,
                                 </Box>
                             ) : (
                                 <Typography variant="h5" fontWeight={800} color="success.main" sx={{ mt: 0.5 }}>
-                                    PKR {(analytics.totalStitchingProfit || 0).toLocaleString("en-PK", { minimumFractionDigits: 2 })}
+                                    PKR {formatMoney((analytics.totalStitchingProfit || 0))}
                                 </Typography>
                             )}
                             <Typography variant="caption" color="text.secondary">
@@ -411,7 +413,7 @@ export default function StitchingExpenseClient({ initialExpenses, expenseTitles,
                                 </Box>
                             ) : (
                                 <Typography variant="h5" fontWeight={800} color="error.main" sx={{ mt: 0.5 }}>
-                                    PKR {analytics.totalStitchingExpenses.toLocaleString("en-PK", { minimumFractionDigits: 2 })}
+                                    PKR {formatMoney(analytics.totalStitchingExpenses)}
                                 </Typography>
                             )}
                             <Typography variant="caption" color="text.secondary">
@@ -465,7 +467,7 @@ export default function StitchingExpenseClient({ initialExpenses, expenseTitles,
                                     color={analytics.profit >= 0 ? "primary.main" : "warning.main"} 
                                     sx={{ mt: 0.5 }}
                                 >
-                                    PKR {analytics.profit.toLocaleString("en-PK", { minimumFractionDigits: 2 })}
+                                    PKR {formatMoney(analytics.profit)}
                                 </Typography>
                             )}
                             <Typography variant="caption" color="text.secondary">
@@ -565,9 +567,7 @@ export default function StitchingExpenseClient({ initialExpenses, expenseTitles,
                                         </TableCell>
                                         <TableCell align="right">
                                             <Typography fontWeight={700} color="error.main">
-                                                {parseFloat(expense.amount).toLocaleString("en-PK", {
-                                                    minimumFractionDigits: 2,
-                                                })}
+                                                {formatMoney(parseFloat(expense.amount))}
                                             </Typography>
                                         </TableCell>
                                         <TableCell sx={{ maxWidth: 220 }}>

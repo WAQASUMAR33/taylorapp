@@ -1,5 +1,7 @@
 "use client";
 
+import { formatMoney } from "@/lib/formatMoney.mjs";
+
 import React, { useState } from "react";
 import { useSession } from "next-auth/react";
 import { checkPermission } from "@/lib/permissions";
@@ -212,21 +214,21 @@ export default function StitchingOptionsClient({ initialOptions }) {
                                     </TableCell>
                                     <TableCell align="right">
                                         <Chip
-                                            label={`Rs. ${parseFloat(opt.stitching_cost || 0).toLocaleString()}`}
+                                            label={`Rs. ${formatMoney(parseFloat(opt.stitching_cost || 0))}`}
                                             size="small"
                                             sx={{ bgcolor: "#f5f3ff", color: "#7c3aed", fontWeight: 700, borderRadius: 1.5 }}
                                         />
                                     </TableCell>
                                     <TableCell align="right">
                                         <Chip
-                                            label={`Rs. ${parseFloat(opt.material_cost || 0).toLocaleString()}`}
+                                            label={`Rs. ${formatMoney(parseFloat(opt.material_cost || 0))}`}
                                             size="small"
                                             sx={{ bgcolor: "#eff6ff", color: "#2563eb", fontWeight: 700, borderRadius: 1.5 }}
                                         />
                                     </TableCell>
                                     <TableCell align="right">
                                         <Chip
-                                            label={`Rs. ${parseFloat(opt.price).toLocaleString()}`}
+                                            label={`Rs. ${formatMoney(parseFloat(opt.price))}`}
                                             size="small"
                                             sx={{ bgcolor: "#f0fdf4", color: "#059669", fontWeight: 700, borderRadius: 1.5 }}
                                         />

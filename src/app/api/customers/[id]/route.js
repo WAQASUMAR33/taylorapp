@@ -1,3 +1,6 @@
+import {
+    setCustomerOpeningBalance
+} from "@/lib/customerOpeningBalance";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -56,6 +59,39 @@ export async function DELETE(req, { params }) {
 
         const { searchParams } = new URL(req.url);
         const cascade = searchParams.get("cascade") === "true";
+
+        const protectedAccount = await prisma.customer.findUnique({
+            where: { id: parseInt(id) },
+            select: { code: true }
+        });
+
+        if (protectedAccount?.code === "SYS-VOID-ADJ") {
+            return NextResponse.json(
+                { error: "System adjustment account cannot be deleted." },
+                { status: 403 }
+            );
+        }
+
+
+        const voidHistory = await prisma.receivingvoid.findFirst({
+            where: { customerId: parseInt(id) },
+            select: { id: true }
+        });
+
+        const voidLedger = await prisma.ledgerentry.findFirst({
+            where: {
+                customerId: parseInt(id),
+                receivingVoidId: { not: null }
+            },
+            select: { id: true }
+        });
+
+        if (voidHistory || voidLedger) {
+            return NextResponse.json(
+                { error: "Customer has protected void accounting history." },
+                { status: 409 }
+            );
+        }
 
         if (cascade) {
             await prisma.$transaction(async (tx) => {
@@ -169,6 +205,12 @@ export async function DELETE(req, { params }) {
 export async function PUT(req, { params }) {
     try {
         const session = await getServerSession(authOptions);
+        if (!session?.user?.id) {
+            return NextResponse.json(
+                { error: "Authentication required" },
+                { status: 401 }
+            );
+        }
         const isAdmin = String(session?.user?.role || "").trim().toUpperCase() === "ADMIN" || Boolean(session?.user?.isAdmin);
 
         const { id } = await params;
@@ -244,6 +286,79 @@ export async function PUT(req, { params }) {
                 throw new Error("Customer not found");
             }
 
+            if (
+                existingCustomer.code === "SYS-VOID-ADJ" ||
+                String(code || "").trim().toUpperCase() === "SYS-VOID-ADJ"
+            ) {
+                throw new Error(
+                    "System adjustment account cannot be modified."
+                );
+            }
+
+            if (existingCustomer.accountCategoryId === 364) {
+                if (Number(accountCategoryId) !== 364) {
+                    throw new Error(
+                        "Customer account category cannot be changed directly"
+                    );
+                }
+
+                const openingBalances = body.openingBalances;
+
+                if (openingBalances !== undefined) {
+                    if (!isAdmin) {
+                        throw new Error(
+                            "Only admin can edit opening balances"
+                        );
+                    }
+
+                    if (!openingBalances ||
+                        typeof openingBalances !== "object" ||
+                        Array.isArray(openingBalances)) {
+                        throw new Error("Invalid opening balances");
+                    }
+
+                    for (const [key, value] of Object.entries(openingBalances)) {
+                        if (!["1", "2"].includes(key)) {
+                            throw new Error("Invalid branch");
+                        }
+
+                        await setCustomerOpeningBalance(tx, {
+                            customerId: existingCustomer.id,
+                            branchId: Number(key),
+                            value,
+                            actorId: Number(session.user.id),
+                            reason: body.openingBalanceReason
+                        });
+                    }
+                }
+
+                return await tx.customer.update({
+                    where: { id: existingCustomer.id },
+                    data: {
+                        name,
+                        fatherName,
+                        measurementNo: trimmedMeasurementNo,
+                        phone,
+                        email,
+                        address,
+                        notes,
+                        code,
+                        ...(image !== undefined && {
+                            image: image || null
+                        })
+                    },
+                    include: {
+                        accountCategory: true
+                    }
+                });
+            }
+
+            if (Number(accountCategoryId) === 364) {
+                throw new Error(
+                    "Account conversion requires administrator review"
+                );
+            }
+
             const currentBalance = parseFloat(existingCustomer.balance);
             // Only admin account can edit/adjust customer balance
             const newBalance = (isAdmin && balance !== undefined && balance !== null && balance !== "")
@@ -282,6 +397,9 @@ export async function PUT(req, { params }) {
                     accountCategory: true
                 }
             });
+        }, {
+            isolationLevel: "Serializable",
+            timeout: 25000
         });
 
         return NextResponse.json(updatedCustomer);

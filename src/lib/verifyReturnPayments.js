@@ -1,0 +1,300 @@
+import { decimalAmount } from "@/lib/saleReturnAccounting.mjs";
+
+export async function verifyReturnPayments(
+    tx, booking, {
+        excludeReceivingId = null,
+        classificationOnly = false
+    } = {}
+) {
+    const billingId = booking.billingCustomerId || booking.customerId;
+    const branchId = booking.branchId;
+
+    if (!classificationOnly && billingId !== booking.customerId) {
+        throw new Error(
+            "Booking with changed billing account requires accounting review."
+        );
+    }
+
+    const direct = await tx.receiving.findMany({
+        where: {
+            bookingId: booking.id,
+            ...(excludeReceivingId != null
+                ? { id: { not: excludeReceivingId } }
+                : {})
+        },
+        include: { voidRecord: true }
+    });
+
+    const allocations = await tx.ledgerpaymentallocation.findMany({
+        where: {
+            bookingId: booking.id,
+            ...(excludeReceivingId != null
+                ? { receivingId: { not: excludeReceivingId } }
+                : {})
+        }
+    });
+
+    const allocatedReceipts = allocations.length
+        ? await tx.receiving.findMany({
+            where: {
+                id: {
+                    in: allocations.map(a => a.receivingId)
+                }
+            },
+            include: { voidRecord: true }
+        })
+        : [];
+
+    const receiptMap = new Map(
+        allocatedReceipts.map(r => [r.id, r])
+    );
+
+    const verifiedTransfers = new Set();
+    const verifiedOldPayments = new Set();
+
+    if (classificationOnly && billingId !== booking.customerId) {
+        const transfers = direct.filter(r => r.source === "TRANSFER");
+        const oldPayments = direct.filter(r =>
+            r.source !== "TRANSFER" &&
+            r.customerId === booking.customerId
+        );
+
+        if (transfers.some(r => r.amount.gt(0)) ||
+            oldPayments.length) {
+
+            const fail = () => {
+                throw new Error("Billing transfer requires accounting review.");
+            };
+
+            if (transfers.length !== 2 || allocations.length) fail();
+
+            const reversal = transfers.find(r =>
+                r.customerId === booking.customerId
+            );
+
+            const credit = transfers.find(r =>
+                r.customerId === billingId
+            );
+
+            if (!reversal || !credit ||
+                transfers.some(r =>
+                    r.branchId !== branchId ||
+                    r.voidedAt ||
+                    !r.amount.gt(0)
+                ) ||
+                !reversal.amount.eq(credit.amount)) fail();
+
+            let originalPaid = decimalAmount(0, "original payments");
+
+            for (const r of oldPayments) {
+                if (r.branchId !== branchId ||
+                    r.voidedAt ||
+                    r.paymentMode !== "CASH" ||
+                    !["Advance", "Receiving"].includes(r.source) ||
+                    !r.amount.gt(0) ||
+                    r.id >= reversal.id ||
+                    r.id >= credit.id) fail();
+
+                const entries = await tx.ledgerentry.findMany({
+                    where: { receivingId: r.id },
+                    include: { customer: true }
+                });
+
+                if (entries.length !== 2 ||
+                    entries.some(e =>
+                        e.branchId !== branchId ||
+                        e.bookingId !== booking.id ||
+                        !e.amount.eq(r.amount)
+                    ) ||
+                    !entries.some(e =>
+                        e.type === "CREDIT" &&
+                        e.customerId === booking.customerId
+                    ) ||
+                    !entries.some(e =>
+                        e.type === "DEBIT" &&
+                        e.customerId !== booking.customerId &&
+                        e.customer?.name === "Cash Account"
+                    )) fail();
+
+                originalPaid = originalPaid.plus(r.amount);
+                verifiedOldPayments.add(r.id);
+            }
+
+            if (!originalPaid.eq(reversal.amount)) fail();
+
+            for (const [r, type, prefix] of [
+                [reversal, "DEBIT", "Advance Payment Reversal:"],
+                [credit, "CREDIT", "Advance Payment:"]
+            ]) {
+                const entries = await tx.ledgerentry.findMany({
+                    where: { receivingId: r.id }
+                });
+
+                if (entries.length !== 1) fail();
+
+                const e = entries[0];
+
+                if (e.bookingId !== booking.id ||
+                    e.branchId !== branchId ||
+                    e.customerId !== r.customerId ||
+                    e.type !== type ||
+                    !e.amount.eq(r.amount) ||
+                    !e.description?.startsWith(prefix)) fail();
+
+                verifiedTransfers.add(r.id);
+            }
+        }
+    }
+
+    const seen = new Set();
+    let paid = decimalAmount(0, "verified payments");
+
+    function validateReceipt(receipt) {
+        if (!receipt ||
+            (receipt.customerId !== billingId &&
+             !verifiedOldPayments.has(receipt.id)) ||
+            receipt.branchId !== branchId ||
+            !["CASH", "BANK", "BOTH"].includes(receipt.paymentMode) ||
+            receipt.source === "TRANSFER" ||
+            !receipt.amount.gt(0)) {
+            throw new Error(
+                "Payment history requires accounting review."
+            );
+        }
+    }
+
+    function skipVoidedReceipt(receipt) {
+        if (!receipt?.voidedAt) return false;
+
+        if (receipt.voidRecord?.voidType !== "RESTORE_BALANCE") {
+            throw new Error(
+                "Booking contains a voided payment with a non-cash adjustment. Accounting review required before refund."
+            );
+        }
+
+        return true;
+    }
+
+    for (const receipt of direct) {
+        if (skipVoidedReceipt(receipt)) continue;
+
+        if (
+            classificationOnly &&
+            receipt.source === "Ledger" &&
+            allocations.some(a => a.receivingId === receipt.id)
+        ) {
+            continue;
+        }
+
+        if (receipt.source === "TRANSFER") {
+            if (classificationOnly &&
+                verifiedTransfers.has(receipt.id)) {
+                continue;
+            }
+
+            if (
+                classificationOnly &&
+                receipt.amount.eq(0) &&
+                receipt.branchId === branchId &&
+                !receipt.voidedAt &&
+                [booking.customerId, billingId].includes(receipt.customerId) &&
+                !allocations.some(a => a.receivingId === receipt.id)
+            ) {
+                continue;
+            }
+
+            throw new Error(
+                "Transferred payment requires accounting review."
+            );
+        }
+
+        validateReceipt(receipt);
+
+        if (seen.has(receipt.id)) {
+            throw new Error("Duplicate payment reference");
+        }
+
+        seen.add(receipt.id);
+        paid = paid.plus(receipt.amount);
+    }
+
+    for (const allocation of allocations) {
+        const receipt = receiptMap.get(allocation.receivingId);
+
+        if (skipVoidedReceipt(receipt)) continue;
+
+        validateReceipt(receipt);
+
+        if (seen.has(receipt.id) ||
+            (receipt.bookingId != null &&
+                !(classificationOnly &&
+                  receipt.source === "Ledger" &&
+                  receipt.bookingId === booking.id)) ||
+            allocation.customerId !== billingId ||
+            allocation.branchId !== branchId ||
+            !allocation.amount.gt(0) ||
+            allocation.amount.gt(receipt.amount)) {
+            throw new Error(
+                "Payment allocation requires accounting review."
+            );
+        }
+
+        const allAllocations =
+            await tx.ledgerpaymentallocation.findMany({
+                where: { receivingId: receipt.id }
+            });
+
+        const allocatedTotal = allAllocations.reduce(
+            (sum, item) => sum.plus(item.amount),
+            decimalAmount(0, "allocated payments")
+        );
+
+        if (allocatedTotal.gt(receipt.amount)) {
+            throw new Error("Receipt is overallocated");
+        }
+
+        seen.add(receipt.id);
+        paid = paid.plus(allocation.amount);
+    }
+
+    const previousReturns = await tx.sale_return.findMany({
+        where: { bookingId: booking.id }
+    });
+
+    let refunded = decimalAmount(0, "previous refunds");
+
+    for (const ret of previousReturns) {
+        if (ret.cashRefundAmount == null ||
+            ret.customerId !== billingId ||
+            ret.branchId !== branchId) {
+            throw new Error(
+                "Previous return requires accounting review."
+            );
+        }
+
+        refunded = refunded.plus(ret.cashRefundAmount);
+    }
+
+    const netPaid = paid.minus(refunded);
+
+    if (netPaid.lt(0)) {
+        throw new Error("Previous refunds exceed actual payments");
+    }
+
+    const expectedAdvance = netPaid.gt(booking.totalAmount)
+        ? booking.totalAmount
+        : netPaid;
+
+    if (!expectedAdvance.eq(booking.advanceAmount)) {
+        throw new Error(
+            "Recorded advance does not match actual payments. Accounting review required."
+        );
+    }
+
+    return {
+        paid,
+        refunded,
+        netPaid,
+        verifiedAdvance: expectedAdvance
+    };
+}

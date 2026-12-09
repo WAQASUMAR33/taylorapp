@@ -1,5 +1,10 @@
 "use client";
 
+import MeasurementSyncDialog from "@/components/measurements/MeasurementSyncDialog";
+import { formatMoney } from "@/lib/formatMoney.mjs";
+
+import { getWhatsAppPhone } from "@/lib/customerPhone.mjs";
+
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
@@ -135,6 +140,7 @@ export default function MeasurementManagementClient({ initialMeasurements = [], 
     const [selectedCustomer, setSelectedCustomer] = useState(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState("");
+    const [measurementSyncCustomerId, setMeasurementSyncCustomerId] = useState(null);
     const [successMessage, setSuccessMessage] = useState("");
     const [formData, setFormData] = useState(EMPTY_FORM);
     const [showAdditional, setShowAdditional] = useState(false);
@@ -377,6 +383,8 @@ export default function MeasurementManagementClient({ initialMeasurements = [], 
             }
 
             setRefreshTrigger((prev) => prev + 1);
+            const savedMeasurement = await res.json();
+            setMeasurementSyncCustomerId(savedMeasurement.customerId);
             setSuccessMessage(`Measurement ${editMode ? "updated" : "added"} successfully!`);
             setOpen(false);
         } catch (err) {
@@ -533,11 +541,7 @@ export default function MeasurementManagementClient({ initialMeasurements = [], 
 
     const handleShareWhatsApp = (m) => {
         const text = formatMeasurementText(m);
-        const rawPhone = m.customer?.phone?.replace(/[^0-9]/g, "") || "";
-        let waPhone = "";
-        if (rawPhone) {
-            waPhone = rawPhone.startsWith("92") ? rawPhone : "92" + rawPhone.replace(/^0/, "");
-        }
+        const waPhone = getWhatsAppPhone(m.customer?.phone);
         const encoded = encodeURIComponent(text);
         const url = waPhone ? `https://wa.me/${waPhone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
         window.open(url, "_blank");
@@ -572,6 +576,7 @@ export default function MeasurementManagementClient({ initialMeasurements = [], 
     }
 
     return (
+        <>
         <Box sx={{ width: "100%", p: 3 }}>
 
             {/* ── Action Bar ─────────────────────────────────── */}
@@ -625,6 +630,7 @@ export default function MeasurementManagementClient({ initialMeasurements = [], 
                             filteredMeasurements.map((m) => {
                                 if (!m) return null;
                                 return (
+
                                     <TableRow key={m.id} hover sx={{ transition: "background-color 0.15s" }}>
                                         {/* Customer */}
                                         <TableCell>
@@ -1086,7 +1092,7 @@ export default function MeasurementManagementClient({ initialMeasurements = [], 
                                         <Box sx={{ display: "flex", justifyContent: "space-between" }}>
                                             <Typography variant="caption" color="text.secondary" fontWeight={600}>BALANCE</Typography>
                                             <Typography variant="body2" fontWeight={700} color={parseFloat(selectedCustomer.balance) >= 0 ? "success.main" : "error.main"}>
-                                                Rs. {Math.abs(parseFloat(selectedCustomer.balance || 0)).toFixed(2)}
+                                                Rs. {formatMoney(Math.abs(parseFloat(selectedCustomer.balance || 0)))}
                                                 {parseFloat(selectedCustomer.balance || 0) > 0 ? " (Cr)" : parseFloat(selectedCustomer.balance || 0) < 0 ? " (Dr)" : ""}
                                             </Typography>
                                         </Box>
@@ -1236,5 +1242,20 @@ export default function MeasurementManagementClient({ initialMeasurements = [], 
                 </Alert>
             </Snackbar>
         </Box>
+
+            {measurementSyncCustomerId && (
+                <MeasurementSyncDialog
+                    customerId={measurementSyncCustomerId}
+                    branchId={session?.user?.branchId ?? null}
+                    onClose={() => setMeasurementSyncCustomerId(null)}
+                    onUpdated={(result) => {
+                        setSuccessMessage(
+                            `${result.updatedSuits} suits updated successfully.`
+                        );
+                        setRefreshTrigger(prev => prev + 1);
+                    }}
+                />
+            )}
+        </>
     );
 }

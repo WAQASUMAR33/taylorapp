@@ -53,6 +53,19 @@ export async function POST(req) {
             }
 
             const code = cust.code?.toString().trim() || null;
+
+            if (
+                String(code || "").toUpperCase() === "SYS-VOID-ADJ" ||
+                name.toUpperCase() === "PAYMENT VOID ADJUSTMENT ACCOUNT"
+            ) {
+                skippedCount++;
+                skippedDetails.push({
+                    name,
+                    reason: "Reserved system account identity"
+                });
+                return;
+            }
+
             // Generate a temporary code if none is provided to match auto-increment IDs later
             const resolvedCode = code || `${uniqueBatchPrefix}-${idx}`;
             const balance = parseFloat(cust.balance) || 0;

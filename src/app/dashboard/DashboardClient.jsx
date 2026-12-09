@@ -1,5 +1,7 @@
 "use client";
 
+import { formatMoney } from "@/lib/formatMoney.mjs";
+
 import Link from "next/link";
 import { useState, useCallback, useEffect } from "react";
 import {
@@ -379,7 +381,7 @@ function TrendBarChart({ days = [], series = [], isCurrency = false, height = 31
                                         rx={0}
                                         style={{ transition: "all 0.3s ease" }}
                                     >
-                                        <title>{`${day} - ${s.label}: ${isCurrency ? `Rs. ${val.toLocaleString()}` : val}`}</title>
+                                        <title>{`${day} - ${s.label}: ${isCurrency ? `Rs. ${formatMoney(val)}` : val}`}</title>
                                     </rect>
                                 );
                             })}
@@ -549,7 +551,7 @@ export default function DashboardClient({ statsData, recentOrders, session, bran
         },
         {
             title: "Revenue (MTD)",
-            value: `Rs. ${Number(currentStats.revenue || 0).toLocaleString()}`,
+            value: `Rs. ${formatMoney(Number(currentStats.revenue || 0))}`,
             icon: TrendingUp,
             gradient: "linear-gradient(135deg, #10B981 0%, #059669 100%)",
             href: "/dashboard/analytics",
@@ -1158,7 +1160,7 @@ export default function DashboardClient({ statsData, recentOrders, session, bran
                                     icon={DollarSign}
                                     gradient="linear-gradient(135deg, #F59E0B 0%, #D97706 100%)"
                                     label="Revenue Generated"
-                                    value={`Rs. ${Number(currentStats.revenueToday || 0).toLocaleString()}`}
+                                    value={`Rs. ${formatMoney(Number(currentStats.revenueToday || 0))}`}
                                 />
                             </Stack>
                         </CardContent>

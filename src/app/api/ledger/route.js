@@ -1,8 +1,16 @@
+import { phoneSearchConditions } from "@/lib/customerPhoneSearch.mjs";
+
+import { enforceDrWarning, drWarningResponse } from "@/lib/checkDrBalance";
+import { planBranchPayment } from "@/lib/planBranchPayment";
+import { recordBranchPaymentAllocation } from "@/lib/branchPaymentAllocation";
+import { adjustCustomerBranchBalance } from "@/lib/customerBranchAccounting";
+import { allocateLedgerPayment } from "@/lib/allocateLedgerPayment";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import prisma from "@/lib/prisma";
 import { scopeBranchParam, writeBranchId } from "@/lib/branchScope";
+import { checkPermission } from "@/lib/permissions";
 import { getNextCustomerId } from "@/lib/customerHelper";
 
 async function getOrCreateCashAccount(tx) {
@@ -33,6 +41,15 @@ async function getOrCreateBankAccount(tx, bankId) {
 // GET - Fetch paginated and filtered ledger entries
 export async function GET(req) {
     try {
+        const session = await getServerSession(authOptions);
+
+        if (!session?.user?.id) {
+            return NextResponse.json(
+                { error: "Unauthorized" },
+                { status: 401 }
+            );
+        }
+
         const { searchParams } = new URL(req.url);
         const page = searchParams.get("page") || "1";
         const limit = searchParams.get("limit") || "50";
@@ -59,7 +76,47 @@ export async function GET(req) {
             where.customerId = parseInt(customerId);
         }
 
-        const branchId = scopeBranchParam(await getServerSession(authOptions), searchParams.get("branchId"));
+        let sharedCustomerLedger = false;
+
+        if (customerId) {
+            const id = Number(customerId);
+
+            if (!Number.isInteger(id) || id <= 0) {
+                return NextResponse.json(
+                    { error: "Invalid customer ID" },
+                    { status: 400 }
+                );
+            }
+
+            const account = await prisma.customer.findUnique({
+                where: { id },
+                select: {
+                    accountCategoryId: true,
+                    name: true
+                }
+            });
+
+            sharedCustomerLedger =
+                account?.accountCategoryId === 364 &&
+                account.name !== "Cash Account" &&
+                !account.name.startsWith("Bank Account -") &&
+                (
+                    checkPermission(session, "customers", "view") ||
+                    checkPermission(session, "ledger", "view")
+                );
+        }
+
+        if (!sharedCustomerLedger &&
+            !checkPermission(session, "ledger", "view")) {
+            return NextResponse.json(
+                { error: "Access denied" },
+                { status: 403 }
+            );
+        }
+
+        const branchId = sharedCustomerLedger
+            ? null
+            : scopeBranchParam(session, searchParams.get("branchId"));
         if (branchId && branchId !== "ALL") {
             const bId = parseInt(branchId);
             if (!isNaN(bId)) {
@@ -87,7 +144,7 @@ export async function GET(req) {
                         OR: [
                             { name: { contains: search } },
                             { fatherName: { contains: search } },
-                            { phone: { contains: search } },
+                            ...phoneSearchConditions(search),
                             { address: { contains: search } },
                             { measurementNo: { contains: search } }
                         ]
@@ -116,7 +173,7 @@ export async function GET(req) {
 
         if (searchPhone) {
             where.AND = where.AND || [];
-            where.AND.push({ customer: { phone: { contains: searchPhone } } });
+            where.AND.push({ customer: { OR: phoneSearchConditions(searchPhone) } });
         }
 
         // Fetch paginated entries and total count
@@ -166,6 +223,7 @@ export async function GET(req) {
                 },
                 orderBy: [
                     { entryDate: "asc" },
+                    { createdAt: "asc" },
                     { id: "asc" }
                 ],
                 skip,
@@ -190,6 +248,10 @@ export async function GET(req) {
             }),
             prisma.ledgerentry.aggregate({
                 where: {
+                    OR: [
+                        { description: null },
+                        { description: { not: { startsWith: "BALANCE-CORRECTION-20261129" } } }
+                    ],
                     customer: { name: { not: "Cash Account" } },
                     type: "CREDIT",
                     entryDate: { gte: todayStart, lte: todayEnd }
@@ -198,6 +260,12 @@ export async function GET(req) {
             }),
             prisma.ledgerentry.aggregate({
                 where: {
+                    AND: [{
+                        OR: [
+                            { description: null },
+                            { description: { not: { startsWith: "BALANCE-CORRECTION-20261129" } } }
+                        ]
+                    }],
                     OR: [
                         {
                             customer: { name: "Cash Account" },
@@ -227,8 +295,8 @@ export async function GET(req) {
         const totals = {
             debit: parseFloat(debitSum._sum.amount || 0),
             credit: parseFloat(creditSum._sum.amount || 0),
-            todayReceived: parseFloat(todayReceivedSum._sum.amount || 0),
-            todayPayments: parseFloat(todayPaymentsSum._sum.amount || 0)
+            todayReceived: sharedCustomerLedger ? 0 : parseFloat(todayReceivedSum._sum.amount || 0),
+            todayPayments: sharedCustomerLedger ? 0 : parseFloat(todayPaymentsSum._sum.amount || 0)
         };
 
         // Calculate initial balance (running balance of all matching entries before current page)
@@ -257,7 +325,7 @@ export async function GET(req) {
                             OR: [
                                 { name: { contains: search } },
                                 { fatherName: { contains: search } },
-                                { phone: { contains: search } },
+                                ...phoneSearchConditions(search),
                                 { address: { contains: search } },
                                 { measurementNo: { contains: search } }
                             ]
@@ -286,7 +354,7 @@ export async function GET(req) {
 
             if (searchPhone) {
                 priorWhere.AND = priorWhere.AND || [];
-                priorWhere.AND.push({ customer: { phone: { contains: searchPhone } } });
+                priorWhere.AND.push({ customer: { OR: phoneSearchConditions(searchPhone) } });
             }
 
             priorWhere.AND = priorWhere.AND || [];
@@ -296,6 +364,13 @@ export async function GET(req) {
                     {
                         AND: [
                             { entryDate: firstEntry.entryDate },
+                            { createdAt: { lt: firstEntry.createdAt } }
+                        ]
+                    },
+                    {
+                        AND: [
+                            { entryDate: firstEntry.entryDate },
+                            { createdAt: firstEntry.createdAt },
                             { id: { lt: firstEntry.id } }
                         ]
                     }
@@ -367,7 +442,32 @@ export async function POST(req) {
         const session = await getServerSession(authOptions);
         const body = await req.json();
         const { customerId, type, amount, description, purchaseId, bookingId, paymentMethod, bankId, entryDate, branchId: reqBranchId } = body;
-        const branchId = writeBranchId(session, reqBranchId) || 1;
+        if (!session?.user?.id) {
+            return NextResponse.json(
+                { error: "Authentication required" },
+                { status: 401 }
+            );
+        }
+
+        const branchId = writeBranchId(session, reqBranchId);
+
+        if (!Number.isInteger(branchId) || branchId <= 0) {
+            return NextResponse.json(
+                { error: "A valid branch is required" },
+                { status: 403 }
+            );
+        }
+
+        const activeBranch = await prisma.branch.findUnique({
+            where: { id: branchId }
+        });
+
+        if (!activeBranch || activeBranch.isActive === false) {
+            return NextResponse.json(
+                { error: "Invalid or inactive branch" },
+                { status: 403 }
+            );
+        }
 
         if (!customerId || !type || !amount) {
             return NextResponse.json(
@@ -376,18 +476,130 @@ export async function POST(req) {
             );
         }
 
-        const parsedAmount = parseFloat(amount);
-        if (isNaN(parsedAmount) || parsedAmount <= 0) {
+        const parsedAmount = Number(amount);
+        if (!Number.isFinite(parsedAmount) ||
+            parsedAmount <= 0 ||
+            parsedAmount > 99999999.99 ||
+            Math.abs(parsedAmount * 100 - Math.round(parsedAmount * 100)) > 0.00001) {
             return NextResponse.json(
                 { error: "Amount must be a positive number" },
                 { status: 400 }
             );
         }
 
+        const protectedAccount = await prisma.customer.findUnique({
+            where: { id: parseInt(customerId, 10) },
+            select: { code: true }
+        });
+
+        if (protectedAccount?.code === "SYS-VOID-ADJ") {
+            return NextResponse.json(
+                { error: "Direct transactions against this system account are prohibited." },
+                { status: 403 }
+            );
+        }
+
         const resolvedDate = entryDate ? new Date(entryDate) : new Date();
+
+        // Staff customer receipts wait for cashier verification.
+        const userRole = String(session?.user?.role || "").trim().toUpperCase();
+        if (!session?.user) {
+            return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+        }
+        if (type === "CREDIT" &&
+            !["ADMIN", "CASHIER", "STAFF"].includes(userRole)) {
+            return NextResponse.json(
+                { error: "You are not authorized to receive payments" },
+                { status: 403 }
+            );
+        }
+
+        if (userRole === "STAFF" && type === "CREDIT") {
+            const submittedById = parseInt(session.user.id, 10);
+            if (!Number.isInteger(submittedById)) {
+                return NextResponse.json({ error: "Unable to identify submitting staff member" }, { status: 400 });
+            }
+
+            const customer = await prisma.customer.findUnique({
+                where: { id: parseInt(customerId, 10) },
+                select: {
+                    id: true,
+                    name: true,
+                    branchId: true,
+                    accountCategoryId: true
+                }
+            });
+            if (!customer) {
+                return NextResponse.json({ error: "Customer not found" }, { status: 404 });
+            }
+            if (customer.accountCategoryId !== 364 &&
+                (!customer.branchId || Number(customer.branchId) !== Number(branchId))) {
+                return NextResponse.json({ error: "You can only submit payments for customers in your own branch" }, { status: 403 });
+            }
+
+            const cleanDesc = (description && description.trim())
+                ? description.trim()
+                : "Payment received through Ledger";
+            const isBank = paymentMethod === "CASH" ? false : paymentMethod === "BANK" ? true : /bank/i.test(cleanDesc);
+            const resolvedMethod = isBank ? "BANK" : "CASH";
+            const resolvedBankId = isBank && bankId ? parseInt(bankId, 10) : null;
+
+            if (resolvedMethod === "BANK" && !resolvedBankId) {
+                return NextResponse.json({ error: "Please select a bank for this payment" }, { status: 400 });
+            }
+            if (resolvedMethod === "BANK") {
+                const bank = await prisma.bank.findUnique({
+                    where: { id: resolvedBankId },
+                    select: { id: true, isActive: true }
+                });
+                if (!bank || !bank.isActive) {
+                    return NextResponse.json({ error: "Selected bank is unavailable" }, { status: 400 });
+                }
+            }
+
+            const pending = await prisma.$transaction(async tx => {
+                await enforceDrWarning(tx, body, {
+                    customerId,
+                    payment: parsedAmount
+                });
+
+                return tx.pendingpayment.create({
+                data: {
+                    customerId: parseInt(customerId, 10),
+                    amount: parsedAmount,
+                    paymentMethod: resolvedMethod,
+                    bankId: resolvedBankId,
+                    source: "LEDGER",
+                    status: "PENDING",
+                    description: cleanDesc,
+                    branchId,
+                    submittedById,
+                    payload: {
+                        purchaseId: purchaseId ? parseInt(purchaseId, 10) : null,
+                        bookingId: bookingId ? parseInt(bookingId, 10) : null,
+                        entryDate: resolvedDate.toISOString()
+                    }
+                }
+            });
+
+            }, { isolationLevel: "Serializable" });
+
+            return NextResponse.json({
+                pending: true,
+                message: "Payment submitted for cashier approval",
+                pendingPayment: { id: pending.id, amount: String(pending.amount) }
+            }, { status: 202 });
+        }
 
         // Run only the atomic writes inside the transaction.
         const { id: newEntryId } = await prisma.$transaction(async (tx) => {
+            if (type === "CREDIT") {
+                await enforceDrWarning(tx, body, {
+                    customerId,
+                    payment: parsedAmount
+                });
+            }
+
             let receivingId = null;
             const cleanDesc = (description && description.trim()) ? description.trim() : (type === 'CREDIT' ? 'Payment received through Ledger' : 'Ledger Entry');
 
@@ -410,7 +622,7 @@ export async function POST(req) {
                     suffix++;
                 } while (true);
 
-                const isBank = (paymentMethod === 'BANK') || (/bank/i.test(cleanDesc));
+                const isBank = paymentMethod === 'CASH' ? false : paymentMethod === 'BANK' ? true : /bank/i.test(cleanDesc);
                 const paymentMode = isBank ? 'BANK' : 'CASH';
 
                 const receiving = await tx.receiving.create({
@@ -452,11 +664,35 @@ export async function POST(req) {
                 data: { balance: { increment: balanceAdjustment } },
             });
 
+            let branchAllocations = null;
+
+            if (type === "CREDIT") {
+                branchAllocations = await planBranchPayment(tx, {
+                    customerId: Number(customerId),
+                    receivingBranchId: Number(branchId),
+                    amount: parsedAmount
+                });
+
+                await recordBranchPaymentAllocation(tx, {
+                    receivingId,
+                    customerId: Number(customerId),
+                    receivingBranchId: Number(branchId),
+                    allocations: branchAllocations,
+                    actorId: Number(session.user.id)
+                });
+            } else {
+                await adjustCustomerBranchBalance(tx, {
+                    customerId: Number(customerId),
+                    branchId: Number(branchId),
+                    adjustment: Number(balanceAdjustment).toFixed(2)
+                });
+            }
+
             // 3. If CREDIT (receiving) and not Cash/Bank account itself, sync double-entry to Cash Account or Bank Account
             if (type === 'CREDIT') {
                 const cust = await tx.customer.findUnique({ where: { id: parseInt(customerId) } });
                 if (cust && cust.name !== 'Cash Account' && !cust.name.startsWith('Bank Account')) {
-                    const isBank = (paymentMethod === 'BANK') || (/bank/i.test(cleanDesc));
+                    const isBank = paymentMethod === 'CASH' ? false : paymentMethod === 'BANK' ? true : /bank/i.test(cleanDesc);
                     if (isBank && bankId) {
                         const { acc: bankAcc, bank } = await getOrCreateBankAccount(tx, parseInt(bankId));
                         await tx.ledgerentry.create({
@@ -492,8 +728,34 @@ export async function POST(req) {
                 }
             }
 
+            if (type === "CREDIT" && !purchaseId) {
+                const customer = await tx.customer.findUnique({
+                    where: { id: parseInt(customerId, 10) }
+                });
+
+                if (customer &&
+                    customer.name !== "Cash Account" &&
+                    !customer.name.startsWith("Bank Account")) {
+
+                    await allocateLedgerPayment(tx, {
+                        branchAllocations,
+                        customerId: customer.id,
+                        branchId: Number(branchId),
+                        amount: parsedAmount,
+                        receivingId,
+                        allocatedById: Number(session.user.id),
+                        preferredBookingId: bookingId
+                            ? Number(bookingId) : null
+                    });
+                }
+            }
+
             return ledgerEntry;
-        }, { timeout: 25000, maxWait: 15000 });
+        }, {
+            timeout: 25000,
+            maxWait: 15000,
+            isolationLevel: "Serializable"
+        });
 
         // Fetch the full entry with relations OUTSIDE the transaction
         const result = await prisma.ledgerentry.findUnique({
@@ -503,6 +765,8 @@ export async function POST(req) {
 
         return NextResponse.json(result, { status: 201 });
     } catch (error) {
+        const warningResponse = drWarningResponse(error);
+        if (warningResponse) return warningResponse;
         console.error("Failed to create ledger entry:", error);
         return NextResponse.json(
             { error: error.message || "Internal Server Error" },

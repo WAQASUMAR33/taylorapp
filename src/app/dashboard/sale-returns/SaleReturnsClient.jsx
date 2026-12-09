@@ -1,8 +1,16 @@
 "use client";
 
+import LinkedReturnForm from "./LinkedReturnForm";
+import { formatMoney } from "@/lib/formatMoney.mjs";
+
 import React, { useState, useMemo, useRef, useEffect } from "react";
 import { useSession } from "next-auth/react";
 import { checkPermission } from "@/lib/permissions";
+import {
+    canViewSaleReturns,
+    canSubmitSaleReturn
+} from "@/lib/saleReturnPermissions";
+
 import {
     Table,
     TableBody,
@@ -32,12 +40,37 @@ import {
 } from "@mui/material";
 import { Plus, Search, Eye, Trash2, RotateCcw, Printer } from "lucide-react";
 
-export default function SaleReturnsClient({ initialReturns, customers, products, banks, branches = [] }) {
+
+function escapeCustomerHtml(value) {
+    return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+function actualCashRefund(ret) {
+    if (ret.paymentMode !== "CASH") return 0;
+    return Number(ret.cashRefundAmount ?? ret.totalAmount ?? 0);
+}
+
+function returnPaymentLabel(ret) {
+    if (ret.paymentMode === "BANK") return "Bank Refund (Historical)";
+    const refund = actualCashRefund(ret);
+
+    if (refund === 0) return "No Cash Refund";
+    if (refund < Number(ret.totalAmount)) return "Partial Cash Refund";
+
+    return "Full Cash Refund";
+}
+
+export default function SaleReturnsClient({ initialReturns, customers, products, branches = [] }) {
     const { data: session } = useSession();
     const isAdmin = String(session?.user?.role || "").trim().toUpperCase() === "ADMIN" || Boolean(session?.user?.isAdmin);
     const userBranchId = session?.user?.branchId;
-    const canView = isAdmin || checkPermission(session, "sale-returns", "view") || checkPermission(session, "bookings", "view");
-    const canCreate = isAdmin || checkPermission(session, "sale-returns", "create") || checkPermission(session, "bookings", "create");
+    const canView = canViewSaleReturns(session);
+    const canCreate = canSubmitSaleReturn(session);
     const canEdit = isAdmin || checkPermission(session, "sale-returns", "edit") || checkPermission(session, "bookings", "edit");
     const canDelete = isAdmin || checkPermission(session, "sale-returns", "delete") || checkPermission(session, "bookings", "delete");
 
@@ -53,16 +86,6 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
     const [filterBranchId, setFilterBranchId] = useState(isAdmin ? "ALL" : (userBranchId ? String(userBranchId) : "ALL"));
     const [selectedBranchId, setSelectedBranchId] = useState(userBranchId ? String(userBranchId) : (branches[0]?.id ? String(branches[0].id) : "1"));
 
-    if (!canView && !isAdmin && session) {
-        return (
-            <Box sx={{ p: 4, display: "flex", justifyContent: "center" }}>
-                <Alert severity="error" variant="filled" sx={{ borderRadius: 2, maxWidth: 600 }}>
-                    Access Denied: You do not have permission to view Sale Returns.
-                </Alert>
-            </Box>
-        );
-    }
-
     // Pagination
     const [page, setPage] = useState(0);
     const [rowsPerPage, setRowsPerPage] = useState(10);
@@ -72,157 +95,166 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
 
     // Add Form State
     const [selectedCustomer, setSelectedCustomer] = useState(null);
-    const [customerSearch, setCustomerSearch] = useState("");
-    const [showCustomerGrid, setShowCustomerGrid] = useState(false);
+    const emptyCustomerFilters = {
+        name: "",
+        fatherName: "",
+        phone: "",
+        address: "",
+        measurementNo: ""
+    };
+
+    const [customerFilters, setCustomerFilters] =
+        useState(emptyCustomerFilters);
     const [customerResults, setCustomerResults] = useState([]);
     const [searchingCustomer, setSearchingCustomer] = useState(false);
-    const searchTimeoutRef = useRef(null);
+    const [customerSearchError, setCustomerSearchError] = useState("");
+
+    const hasActiveCustomerSearch = Object.values(customerFilters)
+        .some(value => value.trim() !== "");
 
     useEffect(() => {
-        return () => {
-            if (searchTimeoutRef.current) {
-                clearTimeout(searchTimeoutRef.current);
-            }
-        };
-    }, []);
+        setCustomerResults([]);
+        setCustomerSearchError("");
 
-    const handleCustomerSearchChange = (query) => {
-        setCustomerSearch(query);
-        setShowCustomerGrid(true);
-        if (!query) {
-            setCustomerResults([]);
+        if (!openAddDialog || selectedCustomer || !hasActiveCustomerSearch) {
+            setSearchingCustomer(false);
             return;
         }
 
-        if (searchTimeoutRef.current) {
-            clearTimeout(searchTimeoutRef.current);
-        }
+        const controller = new AbortController();
+        setSearchingCustomer(true);
 
-        searchTimeoutRef.current = setTimeout(async () => {
-            setSearchingCustomer(true);
+        const timer = setTimeout(async () => {
             try {
-                const res = await fetch(`/api/customers?search=${encodeURIComponent(query)}&limit=15`);
-                if (res.ok) {
-                    const data = await res.json();
+                const params = new URLSearchParams({ limit: "100" });
+
+                Object.entries(customerFilters).forEach(([key, value]) => {
+                    if (value.trim()) params.set(key, value.trim());
+                });
+
+                const res = await fetch(`/api/customers?${params}`, {
+                    signal: controller.signal,
+                    cache: "no-store"
+                });
+
+                if (!res.ok) throw new Error("Customer search failed.");
+
+                const data = await res.json();
+
+                if (!controller.signal.aborted) {
                     setCustomerResults(data.customers || []);
                 }
             } catch (error) {
-                console.error("Failed to search customers:", error);
+                if (!controller.signal.aborted) {
+                    setCustomerSearchError("Customer search failed. Please try again.");
+                }
             } finally {
-                setSearchingCustomer(false);
+                if (!controller.signal.aborted) {
+                    setSearchingCustomer(false);
+                }
             }
-        }, 250);
-    };
+        }, 300);
 
-    const [returnDate, setReturnDate] = useState(new Date().toISOString().split('T')[0]);
-    const [paymentMode, setPaymentMode] = useState("CASH");
-    const [selectedBankId, setSelectedBankId] = useState("");
+        return () => {
+            clearTimeout(timer);
+            controller.abort();
+        };
+    }, [customerFilters, selectedCustomer, openAddDialog, hasActiveCustomerSearch]);
+
     const [notes, setNotes] = useState("");
-    const [items, setItems] = useState([
-        { id: Date.now(), productId: "", quantity: 1, unitPrice: 0, totalPrice: 0 }
-    ]);
+    const [linkedPreview, setLinkedPreview] = useState(null);
+    const [submitting, setSubmitting] = useState(false);
 
-    // Toast triggers
+    const submissionLock = useRef(false);
+    const requestRef = useRef(null);
+
     const triggerAlert = (message, severity = "success") => {
         setSnackbar({ open: true, message, severity });
     };
 
-    // Handle Item changes
-    const handleItemChange = (id, field, value) => {
-        setItems(prev => prev.map(item => {
-            if (item.id === id) {
-                const updated = { ...item, [field]: value };
-                if (field === "productId") {
-                    const prod = products.find(p => p.id === parseInt(value));
-                    updated.unitPrice = prod ? prod.unitPrice : 0;
-                }
-                const qty = parseFloat(updated.quantity) || 0;
-                const price = parseFloat(updated.unitPrice) || 0;
-                updated.totalPrice = Math.round(qty * price * 100) / 100;
-                return updated;
-            }
-            return item;
-        }));
-    };
-
-    const handleAddItemRow = () => {
-        setItems(prev => [...prev, { id: Date.now(), productId: "", quantity: 1, unitPrice: 0, totalPrice: 0 }]);
-    };
-
-    const handleRemoveItemRow = (id) => {
-        if (items.length > 1) {
-            setItems(prev => prev.filter(item => item.id !== id));
-        } else {
-            triggerAlert("At least one return item is required", "error");
-        }
-    };
-
-    // Calculated total return value
-    const grandTotal = useMemo(() => {
-        return items.reduce((sum, item) => sum + (parseFloat(item.totalPrice) || 0), 0);
-    }, [items]);
-
-    // Submit handler
     const handleSubmitReturn = async () => {
-        if (!selectedCustomer) {
-            triggerAlert("Please select a customer", "error");
-            return;
-        }
-        if (paymentMode === "BANK" && !selectedBankId) {
-            triggerAlert("Please select a bank account", "error");
-            return;
-        }
-
-        const validItems = items.filter(i => i.productId && parseFloat(i.quantity) > 0);
-        if (validItems.length === 0) {
-            triggerAlert("Please add at least one valid product to return", "error");
-            return;
-        }
+        if (submissionLock.current || !linkedPreview) return;
 
         const payload = {
-            customerId: selectedCustomer.id,
-            returnDate,
-            totalAmount: grandTotal,
-            paymentMode,
-            bankId: paymentMode === "BANK" ? selectedBankId : null,
-            branchId: parseInt(selectedBranchId) || (session?.user?.branchId || 1),
-            notes,
-            items: validItems.map(i => ({
-                productId: i.productId,
-                quantity: i.quantity,
-                unitPrice: i.unitPrice
-            }))
+            ...linkedPreview.payload,
+            expected: {
+                totalAmount: linkedPreview.preview.totalAmount,
+                advanceAmount: linkedPreview.preview.alreadyPaid,
+                remainingAmount: linkedPreview.preview.outstandingBefore,
+                returnAmount: linkedPreview.preview.returnAmount
+            },
+            notes
         };
 
+        if (
+            payload.customerId !== Number(selectedCustomer?.id) ||
+            payload.branchId !== Number(selectedBranchId)
+        ) {
+            triggerAlert("Please refresh the return calculation.", "error");
+            return;
+        }
+
+        const fingerprint = JSON.stringify(payload);
+
+        if (requestRef.current?.fingerprint !== fingerprint) {
+            requestRef.current = {
+                fingerprint,
+                id: crypto.randomUUID()
+            };
+        }
+
+        submissionLock.current = true;
+        setSubmitting(true);
+
         try {
-            const res = await fetch("/api/sale-returns", {
+            const res = await fetch("/api/sale-returns/linked", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(payload)
+                body: JSON.stringify({
+                    ...payload,
+                    requestId: requestRef.current.id
+                })
             });
 
+            const data = await res.json();
+
             if (!res.ok) {
-                const data = await res.json().catch(() => ({}));
-                throw new Error(data.error || "Failed to submit sale return");
+                throw new Error(data.error || "Unable to record return");
             }
 
-            triggerAlert("Sale return recorded successfully!");
             setOpenAddDialog(false);
-
-            // Refetch returns
-            const refreshRes = await fetch("/api/sale-returns");
-            const refreshed = await refreshRes.json();
-            setReturns(refreshed);
-
-            // Reset state
+            setLinkedPreview(null);
             setSelectedCustomer(null);
-            setCustomerSearch("");
+            setCustomerFilters(emptyCustomerFilters);
             setNotes("");
-            setItems([{ id: Date.now(), productId: "", quantity: 1, unitPrice: 0, totalPrice: 0 }]);
-            setPaymentMode("CASH");
-            setSelectedBankId("");
+            requestRef.current = null;
+
+            triggerAlert(data.pending
+                ? "Sale return submitted for cashier approval."
+                : "Sale return recorded successfully!");
+
+            if (data.pending) return;
+
+            try {
+                const refresh = await fetch("/api/sale-returns", {
+                    cache: "no-store"
+                });
+
+                if (!refresh.ok) throw new Error("Refresh failed");
+
+                setReturns(await refresh.json());
+            } catch {
+                triggerAlert(
+                    "Return saved. Refresh the page to see it.",
+                    "warning"
+                );
+            }
+
         } catch (err) {
             triggerAlert(err.message, "error");
+        } finally {
+            submissionLock.current = false;
+            setSubmitting(false);
         }
     };
 
@@ -230,7 +262,8 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
     const filteredReturns = useMemo(() => {
         return returns.filter(r => {
             const matchesQuery = r.returnNumber.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                r.customer.name.toLowerCase().includes(searchQuery.toLowerCase());
+                [r.customer.name, r.customer.fatherName, r.customer.measurementNo]
+                    .some(value => String(value || "").toLowerCase().includes(searchQuery.toLowerCase()));
             
             const rDate = new Date(r.returnDate);
             let matchesFrom = true;
@@ -271,16 +304,16 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
         const itemsHtml = ret.items.map(item => `
             <tr style="border-bottom: 1px dotted #ddd">
                 <td style="padding: 6px 0; font-size: 10px; vertical-align: top; line-height: 1.3">
-                    <strong>${item.product.name}</strong>
+                    <strong>${(item.product?.name || "Stitching Cancellation")}</strong>
                     <div style="font-size: 9px; color: #666">
-                        ${item.quantity} x Rs. ${parseFloat(item.unitPrice).toLocaleString()}
+                        ${item.quantity} x Rs. ${formatMoney(parseFloat(item.unitPrice))}
                     </div>
                 </td>
                 <td style="padding: 6px 0; font-size: 10px; vertical-align: top; text-align: center">
                     ${item.quantity}
                 </td>
                 <td style="padding: 6px 0; font-size: 10px; vertical-align: top; text-align: right; font-weight: bold">
-                    Rs. ${parseFloat(item.totalPrice).toLocaleString()}
+                    Rs. ${formatMoney(parseFloat(item.totalPrice))}
                 </td>
             </tr>
         `).join('');
@@ -311,8 +344,14 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                 <table style="width: 100%">
                     <tr><td>Return No:</td><td style="text-align: right">#${ret.returnNumber}</td></tr>
                     <tr><td>Return Date:</td><td style="text-align: right">${fmt(ret.returnDate)}</td></tr>
-                    <tr><td>Customer:</td><td style="text-align: right; font-weight: bold">${ret.customer.name}</td></tr>
-                    <tr><td>Payment Mode:</td><td style="text-align: right">${ret.paymentMode}</td></tr>
+                    <tr><td>Customer:</td><td style="text-align: right; font-weight: bold">${escapeCustomerHtml(ret.customer.name)}</td></tr>
+                    ${ret.customer.fatherName ? `<tr><td>Father Name:</td><td style="text-align: right">${escapeCustomerHtml(ret.customer.fatherName)}</td></tr>` : ''}
+                    <tr><td>M#</td><td style="text-align: right">${escapeCustomerHtml(ret.customer.measurementNo || "—")}</td></tr>
+                    ${ret.customer.address ? `<tr><td>Address:</td><td style="text-align: right">${escapeCustomerHtml(ret.customer.address)}</td></tr>` : ''}
+                    <tr><td>Payment Mode:</td><td style="text-align: right">${returnPaymentLabel(ret)}</td></tr>
+                    <tr><td>Return Value:</td><td style="text-align: right">Rs. ${formatMoney(ret.totalAmount)}</td></tr>
+                    <tr><td>Cash Refunded:</td><td style="text-align: right; font-weight: bold">Rs. ${formatMoney(actualCashRefund(ret))}</td></tr>
+                    ${ret.bookingId ? `<tr><td>Booking ID:</td><td style="text-align: right">${escapeCustomerHtml(ret.bookingId)}</td></tr>` : ""}
                     ${ret.bank ? `<tr><td>Bank:</td><td style="text-align: right">${ret.bank.name}</td></tr>` : ''}
                 </table>
                 <div style="border-bottom: 1px dashed #000; margin: 6px 0"></div>
@@ -332,8 +371,8 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
             <div style="border-bottom: 1px dashed #000; margin: 8px 0"></div>
             <table style="width: 100%">
                 <tr>
-                    <td style="font-size: 11px; font-weight: bold">Refund Amount:</td>
-                    <td style="font-size: 11px; font-weight: bold; text-align: right; color: #dc2626">Rs. ${parseFloat(ret.totalAmount).toLocaleString()}</td>
+                    <td style="font-size: 11px; font-weight: bold">Return Amount:</td>
+                    <td style="font-size: 11px; font-weight: bold; text-align: right; color: #dc2626">Rs. ${formatMoney(parseFloat(ret.totalAmount))}</td>
                 </tr>
             </table>
             ${ret.notes ? `<div style="border: 1px dotted #aaa; font-size: 9px; padding: 4px; margin: 8px 0"><strong>Note:</strong> ${ret.notes}</div>` : ''}
@@ -348,6 +387,17 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
         win.document.write(html);
         win.document.close();
     };
+
+    if (!canView && !isAdmin && session) {
+        return (
+            <Box sx={{ p: 4, display: "flex", justifyContent: "center" }}>
+                <Alert severity="error" variant="filled" sx={{ borderRadius: 2, maxWidth: 600 }}>
+                    Access Denied: You do not have permission to view Sale Returns.
+                </Alert>
+            </Box>
+        );
+    }
+
 
     return (
         <Box sx={{ p: 3 }}>
@@ -432,7 +482,7 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                             <TableCell>Date</TableCell>
                             <TableCell>Payment Mode</TableCell>
                             <TableCell align="center">Returned Qty</TableCell>
-                            <TableCell align="right">Refund Amount</TableCell>
+                            <TableCell align="right">Return Amount</TableCell>
                             <TableCell align="center">Actions</TableCell>
                         </TableRow>
                     </TableHead>
@@ -449,12 +499,30 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                                 return (
                                     <TableRow key={ret.id}>
                                         <TableCell style={{ fontWeight: 700, color: '#f59e0b' }}>#{ret.returnNumber}</TableCell>
-                                        <TableCell style={{ fontWeight: 600 }}>{ret.customer.name}</TableCell>
+                                        <TableCell>
+                                            <Typography variant="body2" fontWeight={600}>{ret.customer.name}</Typography>
+                                            {ret.customer.fatherName && (
+                                                <Typography variant="caption" color="text.secondary" display="block">S/O {ret.customer.fatherName}</Typography>
+                                            )}
+                                            <Box><Typography component="span" variant="caption" sx={{ bgcolor: "#e0e7ff", color: "#4338ca", px: 1, py: 0.2, borderRadius: 1, fontWeight: 700 }}>M# {ret.customer.measurementNo || "—"}</Typography></Box>
+                                {ret.customer.address && (
+                                    <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5, whiteSpace: "normal", overflowWrap: "anywhere" }}>
+                                        {ret.customer.address}
+                                    </Typography>
+                                )}
+                                        </TableCell>
                                         <TableCell>{new Date(ret.returnDate).toLocaleDateString('en-GB')}</TableCell>
-                                        <TableCell>{ret.paymentMode}</TableCell>
+                                        <TableCell>
+                                            <Typography variant="body2">
+                                                {returnPaymentLabel(ret)}
+                                            </Typography>
+                                            <Typography variant="caption">
+                                                Cash: Rs. {formatMoney(actualCashRefund(ret))}
+                                            </Typography>
+                                        </TableCell>
                                         <TableCell align="center">{totalQty}</TableCell>
                                         <TableCell align="right" style={{ fontWeight: 700, color: '#dc2626' }}>
-                                            Rs. {ret.totalAmount.toLocaleString()}
+                                            Rs. {formatMoney(ret.totalAmount)}
                                         </TableCell>
                                         <TableCell align="center">
                                             <IconButton color="primary" onClick={() => { setSelectedReturn(ret); setOpenViewDialog(true); }}>
@@ -482,302 +550,202 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
             </TableContainer>
 
             {/* Dialog Add Return */}
-            <Dialog open={openAddDialog} onClose={() => setOpenAddDialog(false)} maxWidth="md" fullWidth>
-                <DialogTitle style={{ fontWeight: 800 }}>Create New Product Sale Return</DialogTitle>
+            <Dialog open={openAddDialog} onClose={() => {
+                    if (!submitting) {
+                        setLinkedPreview(null);
+                        setOpenAddDialog(false);
+                    }
+                }} maxWidth="md" fullWidth>
+                <DialogTitle style={{ fontWeight: 800 }}>Sale Return / Booking Cancellation</DialogTitle>
                 <DialogContent dividers>
                     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3, width: '100%', pt: 1 }}>
                         
-                        {/* Row 1: Customer Selection, Date & Payment Mode */}
-                        <Box sx={{ 
-                            display: 'flex', 
-                            gap: 2, 
-                            alignItems: 'flex-end', 
-                            width: '100%',
-                            flexWrap: { xs: 'wrap', md: 'nowrap' }
-                        }}>
-                            {/* Customer Select (Wide) */}
-                            <Box sx={{ flex: 2.5, minWidth: '280px', position: 'relative' }}>
-                                <Typography variant="subtitle2" style={{ fontWeight: 700, marginBottom: '6px' }}>Select Customer</Typography>
-                                {selectedCustomer ? (
-                                    <Box sx={{
-                                        p: 1,
-                                        px: 1.5,
-                                        border: '1px solid #e0e0e0',
-                                        borderRadius: '8px',
-                                        display: 'flex',
-                                        justifyContent: 'space-between',
-                                        alignItems: 'center',
-                                        bgcolor: '#fafafa',
-                                        height: '40px',
-                                        boxShadow: 'inset 0 1px 3px rgba(0,0,0,0.02)'
-                                    }}>
-                                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                                            <Box sx={{
-                                                width: 24,
-                                                height: 24,
-                                                borderRadius: '50%',
-                                                bgcolor: 'warning.light',
-                                                color: 'warning.main',
-                                                display: 'flex',
-                                                alignItems: 'center',
-                                                justifyContent: 'center',
-                                                fontWeight: 'bold',
-                                                fontSize: '0.8rem'
-                                            }}>
-                                                {selectedCustomer.name.charAt(0).toUpperCase()}
-                                            </Box>
-                                            <Typography variant="body2" fontWeight="bold" sx={{ color: 'text.primary', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '200px' }}>
-                                                {selectedCustomer.name} {selectedCustomer.phone ? `(${selectedCustomer.phone})` : ''}
-                                            </Typography>
-                                        </Box>
-                                        <Button variant="text" color="error" size="small" sx={{ minWidth: 'auto', p: 0.5, fontSize: '0.75rem' }} onClick={() => { setSelectedCustomer(null); setCustomerSearch(""); setCustomerResults([]); }}>Change</Button>
-                                    </Box>
-                                ) : (
-                                    <>
-                                        <TextField
-                                            fullWidth
-                                            size="small"
-                                            placeholder="Search name, phone, M#, father, address..."
-                                            value={customerSearch}
-                                            onChange={(e) => handleCustomerSearchChange(e.target.value)}
-                                            onFocus={() => setShowCustomerGrid(true)}
-                                            InputProps={{
-                                                startAdornment: <Search size={18} style={{ marginRight: 8, color: "#999" }} />
-                                            }}
-                                        />
-                                        {showCustomerGrid && (customerSearch || searchingCustomer) && (
-                                            <Paper style={{
-                                                position: 'absolute',
-                                                left: 0,
-                                                zIndex: 1500,
-                                                maxHeight: '220px',
-                                                overflowY: 'auto',
-                                                border: '1px solid #e0e0e0',
-                                                borderRadius: '8px',
-                                                boxShadow: '0 8px 16px rgba(0,0,0,0.08)',
-                                                backgroundColor: '#fff',
-                                                width: '650px' // Extra wide dropdown panel
-                                            }}>
-                                                {searchingCustomer ? (
-                                                    <Box sx={{ p: 2, textAlign: 'center', color: 'text.secondary', fontSize: '0.85rem' }}>
-                                                        Searching customers...
-                                                    </Box>
-                                                ) : customerResults.length === 0 ? (
-                                                    <Box sx={{ p: 2, textAlign: 'center', color: 'text.secondary', fontSize: '0.85rem' }}>
-                                                        No customers found.
-                                                    </Box>
-                                                ) : (
-                                                    <Table size="small">
-                                                        <TableBody>
-                                                            {customerResults.map(c => (
-                                                                <TableRow 
-                                                                    key={c.id} 
-                                                                    hover 
-                                                                    style={{ cursor: 'pointer' }}
-                                                                    onClick={() => {
-                                                                        setSelectedCustomer(c);
-                                                                        setShowCustomerGrid(false);
-                                                                    }}
-                                                                >
-                                                                    <TableCell sx={{ py: 1, maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                                                        <strong>{c.name}</strong>
-                                                                        {c.fatherName && <span style={{ color: '#888', fontSize: '0.75rem', marginLeft: '6px' }}>s/o {c.fatherName}</span>}
-                                                                    </TableCell>
-                                                                    <TableCell sx={{ py: 1 }}>{c.phone || "—"}</TableCell>
-                                                                    <TableCell sx={{ py: 1 }}>M# {c.measurementNo || "—"}</TableCell>
-                                                                    <TableCell sx={{ py: 1, maxWidth: '150px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.address || "—"}</TableCell>
-                                                                    <TableCell sx={{ py: 1 }} align="right">Rs. {parseFloat(c.balance || 0).toLocaleString()}</TableCell>
-                                                                </TableRow>
-                                                            ))}
-                                                        </TableBody>
-                                                    </Table>
-                                                )}
-                                            </Paper>
-                                        )}
-                                    </>
-                                )}
-                            </Box>
+                        <Box sx={{ width: "100%" }}>
+                            <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 2 }}>
+                                Customer Information
+                            </Typography>
 
-                            {/* Branch selector for Admin */}
-                            {isAdmin && branches && branches.length > 0 && (
-                                <Box sx={{ flex: 1, minWidth: '160px' }}>
-                                    <FormControl fullWidth size="small">
-                                        <InputLabel>Branch Store</InputLabel>
-                                        <Select
-                                            label="Branch Store"
-                                            value={selectedBranchId}
-                                            onChange={(e) => setSelectedBranchId(e.target.value)}
-                                        >
-                                            {branches.map(b => (
-                                                <MenuItem key={b.id} value={String(b.id)}>
-                                                    {b.name} {b.code ? `(${b.code})` : ""}
-                                                </MenuItem>
-                                            ))}
-                                        </Select>
-                                    </FormControl>
-                                </Box>
-                            )}
-
-                            {/* Return Date */}
-                            <Box sx={{ flex: 1, minWidth: '150px' }}>
-                                <TextField
-                                    fullWidth
-                                    type="date"
-                                    size="small"
-                                    label="Return Date"
-                                    InputLabelProps={{ shrink: true }}
-                                    value={returnDate}
-                                    onChange={(e) => setReturnDate(e.target.value)}
-                                />
-                            </Box>
-
-                            {/* Payment Mode */}
-                            <Box sx={{ flex: 1, minWidth: '150px' }}>
-                                <FormControl fullWidth size="small">
-                                    <InputLabel>Payment Mode</InputLabel>
-                                    <Select
-                                        label="Payment Mode"
-                                        value={paymentMode}
-                                        onChange={(e) => setPaymentMode(e.target.value)}
-                                    >
-                                        <MenuItem value="CASH">Cash Refund</MenuItem>
-                                        <MenuItem value="BANK">Bank Transfer Refund</MenuItem>
-                                        <MenuItem value="LEDGER">Adjust Customer Balance</MenuItem>
-                                    </Select>
-                                </FormControl>
-                            </Box>
-
-                            {/* Bank select (conditional) */}
-                            {paymentMode === "BANK" && (
-                                <Box sx={{ flex: 1, minWidth: '150px' }}>
-                                    <FormControl fullWidth size="small">
-                                        <InputLabel>Refund Bank</InputLabel>
-                                        <Select
-                                            label="Refund Bank"
-                                            value={selectedBankId}
-                                            onChange={(e) => setSelectedBankId(e.target.value)}
-                                        >
-                                            {banks.map(b => (
-                                                <MenuItem key={b.id} value={b.id}>{b.name}</MenuItem>
-                                            ))}
-                                        </Select>
-                                    </FormControl>
-                                </Box>
-                            )}
-                        </Box>
-
-                        {/* Row 3: Returned Products */}
-                        <Box sx={{ width: '100%' }}>
-                            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2, borderBottom: '1px solid #eee', pb: 1 }}>
-                                <Typography variant="subtitle2" style={{ fontWeight: 700 }}>Returned Products</Typography>
-                                <Button variant="outlined" size="small" startIcon={<Plus size={16} />} onClick={handleAddItemRow}>Add Product</Button>
-                            </Box>
-
-                            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                                {items.map((item, idx) => (
-                                    <Box key={item.id} sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: { xs: 'wrap', sm: 'nowrap' }, width: '100%' }}>
-                                        <Box sx={{ flex: 3, minWidth: '250px' }}>
-                                            <Autocomplete
-                                                size="small"
-                                                options={products}
-                                                getOptionLabel={(option) => `${option.name} (SKU: ${option.sku})`}
-                                                value={products.find(p => p.id === parseInt(item.productId)) || null}
-                                                onChange={(event, newValue) => {
-                                                    handleItemChange(item.id, "productId", newValue ? newValue.id : "");
-                                                }}
-                                                isOptionEqualToValue={(option, value) => option.id === value.id}
-                                                renderInput={(params) => (
-                                                    <TextField {...params} label="Product" required />
-                                                )}
-                                                slotProps={{
-                                                    paper: {
-                                                        sx: {
-                                                            maxHeight: 250
-                                                        }
-                                                    }
-                                                }}
-                                            />
-                                        </Box>
-                                        
-                                        <Box sx={{ flex: 1, minWidth: '80px' }}>
-                                            <TextField
-                                                fullWidth
-                                                size="small"
-                                                label="Qty"
-                                                type="number"
-                                                value={item.quantity}
-                                                onChange={(e) => handleItemChange(item.id, "quantity", e.target.value)}
-                                            />
-                                        </Box>
-
-                                        <Box sx={{ flex: 1, minWidth: '100px' }}>
-                                            <TextField
-                                                fullWidth
-                                                size="small"
-                                                label="Unit Price"
-                                                type="number"
-                                                value={item.unitPrice}
-                                                onChange={(e) => handleItemChange(item.id, "unitPrice", e.target.value)}
-                                            />
-                                        </Box>
-
-                                        <Box sx={{ width: '120px', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 1.5, ml: 'auto' }}>
-                                            <Typography variant="body2" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
-                                                Rs. {item.totalPrice.toLocaleString()}
-                                            </Typography>
-                                            {items.length > 1 && (
-                                                <IconButton color="error" size="small" onClick={() => handleRemoveItemRow(item.id)}>
-                                                    <Trash2 size={16} />
-                                                </IconButton>
-                                            )}
-                                        </Box>
-                                    </Box>
+                            <Box sx={{
+                                display: "grid",
+                                gridTemplateColumns: {
+                                    xs: "1fr",
+                                    sm: "repeat(2, minmax(0, 1fr))",
+                                    md: "1.1fr 1fr 1.1fr 1.5fr 0.9fr"
+                                },
+                                gap: 1.5
+                            }}>
+                                {[
+                                    ["name", "Name"],
+                                    ["fatherName", "Father Name"],
+                                    ["phone", "Phone Number"],
+                                    ["address", "Address"],
+                                    ["measurementNo", "Measurement No"]
+                                ].map(([field, label]) => (
+                                    <TextField
+                                        key={field}
+                                        fullWidth
+                                        size="small"
+                                        label={label}
+                                        disabled={submitting}
+                                        value={selectedCustomer
+                                            ? selectedCustomer[field] || ""
+                                            : customerFilters[field]}
+                                        onChange={e => {
+                                            const value = e.target.value;
+                                            setLinkedPreview(null);
+                                            setCustomerResults([]);
+                                            setSelectedCustomer(null);
+                                            setCustomerFilters(prev => ({
+                                                ...(selectedCustomer
+                                                    ? emptyCustomerFilters
+                                                    : prev),
+                                                [field]: value
+                                            }));
+                                        }}
+                                    />
                                 ))}
                             </Box>
-                        </Box>
 
-                        {/* Row 4: Notes & Refund Total */}
-                        <Box sx={{ display: 'flex', gap: 3, flexWrap: { xs: 'wrap', sm: 'nowrap' }, width: '100%', alignItems: 'stretch' }}>
-                            <Box sx={{ flex: 2, minWidth: '300px' }}>
-                                <TextField
-                                    fullWidth
-                                    multiline
-                                    rows={3}
-                                    label="Notes"
-                                    placeholder="Add notes about this return..."
-                                    value={notes}
-                                    onChange={(e) => setNotes(e.target.value)}
-                                />
-                            </Box>
-
-                            <Box sx={{ flex: 1, minWidth: '200px' }}>
+                            {selectedCustomer && (
                                 <Box sx={{
-                                    p: 2,
-                                    borderRadius: '12px',
-                                    bgcolor: '#fff5f5',
-                                    border: '1px solid #fee2e2',
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    height: '100%',
-                                    minHeight: '90px'
+                                    mt: 1.5,
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "space-between",
+                                    flexWrap: "wrap",
+                                    gap: 1
                                 }}>
-                                    <Typography variant="caption" fontWeight="bold" sx={{ color: 'error.main', textTransform: 'uppercase', letterSpacing: 0.5 }}>
-                                        Refund Total
+                                    <Typography variant="body2" fontWeight={600}>
+                                        Selected: {selectedCustomer.name}
+                                        {" "}
+                                        <Box component="span" sx={{ color: "#2563eb", fontWeight: 700 }}>
+                                            M# {selectedCustomer.measurementNo || "—"}
+                                        </Box>
                                     </Typography>
-                                    <Typography variant="h4" fontWeight="bold" sx={{ color: 'error.main', mt: 0.5 }}>
-                                        Rs. {grandTotal.toLocaleString()}
-                                    </Typography>
+                                    <Button
+                                        size="small"
+                                        disabled={submitting}
+                                        onClick={() => {
+                                            setLinkedPreview(null);
+                                            setSelectedCustomer(null);
+                                            setCustomerFilters(emptyCustomerFilters);
+                                            setCustomerResults([]);
+                                        }}
+                                    >
+                                        Change Customer
+                                    </Button>
                                 </Box>
-                            </Box>
+                            )}
+
+                            {!selectedCustomer && hasActiveCustomerSearch && (
+                                <Paper variant="outlined" sx={{ mt: 2, borderRadius: 2, overflow: "hidden" }}>
+                                    {searchingCustomer ? (
+                                        <Typography sx={{ p: 2 }} color="text.secondary">
+                                            Searching customers...
+                                        </Typography>
+                                    ) : customerSearchError ? (
+                                        <Alert severity="error">{customerSearchError}</Alert>
+                                    ) : customerResults.length === 0 ? (
+                                        <Typography sx={{ p: 2 }} color="text.secondary">
+                                            No customers found.
+                                        </Typography>
+                                    ) : (
+                                        <TableContainer sx={{ maxHeight: 250 }}>
+                                            <Table size="small" stickyHeader>
+                                                <TableHead>
+                                                    <TableRow>
+                                                        {["Name", "Father Name", "Address", "Measurement No"].map(label => (
+                                                            <TableCell key={label} sx={{
+                                                                fontWeight: 700,
+                                                                bgcolor: "#f3f4f6"
+                                                            }}>
+                                                                {label}
+                                                            </TableCell>
+                                                        ))}
+                                                    </TableRow>
+                                                </TableHead>
+                                                <TableBody>
+                                                    {customerResults.map(c => (
+                                                        <TableRow
+                                                            key={c.id}
+                                                            hover
+                                                            sx={{ cursor: "pointer" }}
+                                                            onClick={() => {
+                                                                if (submitting) return;
+                                                                setLinkedPreview(null);
+                                                                setSelectedCustomer(c);
+                                                                setCustomerResults([]);
+                                                            }}
+                                                        >
+                                                            <TableCell sx={{ fontWeight: 600 }}>
+                                                                {c.name}
+                                                            </TableCell>
+                                                            <TableCell>{c.fatherName || "—"}</TableCell>
+                                                            <TableCell sx={{ overflowWrap: "anywhere" }}>
+                                                                {c.address || "—"}
+                                                            </TableCell>
+                                                            <TableCell sx={{ color: "#2563eb", fontWeight: 700 }}>
+                                                                M# {c.measurementNo || "—"}
+                                                            </TableCell>
+                                                        </TableRow>
+                                                    ))}
+                                                </TableBody>
+                                            </Table>
+                                        </TableContainer>
+                                    )}
+                                </Paper>
+                            )}
+
+                            {isAdmin && branches.length > 0 && (
+                                <FormControl fullWidth size="small" sx={{ mt: 2 }}>
+                                    <InputLabel>Branch Store</InputLabel>
+                                    <Select
+                                        label="Branch Store"
+                                        value={selectedBranchId}
+                                        disabled={submitting}
+                                        onChange={e => {
+                                            setLinkedPreview(null);
+                                            setSelectedBranchId(e.target.value);
+                                        }}
+                                    >
+                                        {branches.map(b => (
+                                            <MenuItem key={b.id} value={String(b.id)}>
+                                                {b.name} {b.code ? `(${b.code})` : ""}
+                                            </MenuItem>
+                                        ))}
+                                    </Select>
+                                </FormControl>
+                            )}
                         </Box>
+
+                        <LinkedReturnForm
+                            key={`${selectedCustomer?.id || 0}-${selectedBranchId}`}
+                            customerId={selectedCustomer?.id}
+                            branchId={selectedBranchId}
+                            onPreview={setLinkedPreview}
+                            disabled={submitting}
+                        />
+
+                        <TextField
+                            fullWidth
+                            multiline
+                            rows={2}
+                            label="Notes"
+                            value={notes}
+                            disabled={submitting}
+                            onChange={e => setNotes(e.target.value)}
+                        />
 
                     </Box>
                 </DialogContent>
                 <DialogActions sx={{ px: 3, py: 2 }}>
-                    <Button onClick={() => setOpenAddDialog(false)} color="secondary" sx={{ fontWeight: 600 }}>Cancel</Button>
-                    <Button onClick={handleSubmitReturn} color="primary" variant="contained" sx={{ fontWeight: 600, px: 3 }}>Submit Return</Button>
+                    <Button disabled={submitting} onClick={() => {
+                        setLinkedPreview(null);
+                        setOpenAddDialog(false);
+                    }} color="secondary" sx={{ fontWeight: 600 }}>Cancel</Button>
+                    <Button onClick={handleSubmitReturn}
+                        disabled={submitting || !linkedPreview}
+                        color="primary" variant="contained" sx={{ fontWeight: 600, px: 3 }}>{submitting ? "Saving..." : "Submit Return"}</Button>
                 </DialogActions>
             </Dialog>
 
@@ -794,6 +762,15 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                             <Box sx={{ mb: 2 }}>
                                 <Typography variant="caption" color="textSecondary" display="block">Customer Name</Typography>
                                 <Typography variant="body1" fontWeight="bold">{selectedReturn.customer.name}</Typography>
+                                {selectedReturn.customer.fatherName && (
+                                    <Typography variant="body2" color="text.secondary">S/O {selectedReturn.customer.fatherName}</Typography>
+                                )}
+                                <Box><Typography component="span" variant="caption" sx={{ bgcolor: "#e0e7ff", color: "#4338ca", px: 1, py: 0.2, borderRadius: 1, fontWeight: 700 }}>M# {selectedReturn.customer.measurementNo || "—"}</Typography></Box>
+                                {selectedReturn.customer.address && (
+                                    <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5, whiteSpace: "normal", overflowWrap: "anywhere" }}>
+                                        {selectedReturn.customer.address}
+                                    </Typography>
+                                )}
                             </Box>
                             <Grid container spacing={2} sx={{ mb: 2 }}>
                                 <Grid item xs={6}>
@@ -802,7 +779,7 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                                 </Grid>
                                 <Grid item xs={6}>
                                     <Typography variant="caption" color="textSecondary" display="block">Payment Mode</Typography>
-                                    <Typography variant="body1">{selectedReturn.paymentMode} {selectedReturn.bank ? `(${selectedReturn.bank.name})` : ""}</Typography>
+                                    <Typography variant="body1">{returnPaymentLabel(selectedReturn)} {selectedReturn.bank ? `(${selectedReturn.bank.name})` : ""}</Typography>
                                 </Grid>
                             </Grid>
 
@@ -820,10 +797,10 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                                     <TableBody>
                                         {selectedReturn.items.map((item) => (
                                             <TableRow key={item.id}>
-                                                <TableCell>{item.product.name}</TableCell>
+                                                <TableCell>{(item.product?.name || "Stitching Cancellation")}</TableCell>
                                                 <TableCell align="center">{item.quantity}</TableCell>
-                                                <TableCell align="right">Rs. {parseFloat(item.unitPrice).toLocaleString()}</TableCell>
-                                                <TableCell align="right" style={{ fontWeight: 700 }}>Rs. {parseFloat(item.totalPrice).toLocaleString()}</TableCell>
+                                                <TableCell align="right">Rs. {formatMoney(parseFloat(item.unitPrice))}</TableCell>
+                                                <TableCell align="right" style={{ fontWeight: 700 }}>Rs. {formatMoney(parseFloat(item.totalPrice))}</TableCell>
                                             </TableRow>
                                         ))}
                                     </TableBody>
@@ -831,8 +808,19 @@ export default function SaleReturnsClient({ initialReturns, customers, products,
                             </TableContainer>
 
                             <Box sx={{ mb: 2, textAlign: 'right' }}>
-                                <Typography variant="caption" color="textSecondary" display="block">Refund Total</Typography>
-                                <Typography variant="h6" fontWeight="bold" color="error.main">Rs. {selectedReturn.totalAmount.toLocaleString()}</Typography>
+                                <Typography variant="caption" color="textSecondary" display="block">Return Total</Typography>
+                                <Typography variant="h6" fontWeight="bold" color="error.main">Rs. {formatMoney(selectedReturn.totalAmount)}</Typography>
+                                <Typography variant="subtitle2" sx={{ mt: 1 }}>
+                                    Actual Cash Refunded
+                                </Typography>
+                                <Typography variant="h6" fontWeight="bold">
+                                    Rs. {formatMoney(actualCashRefund(selectedReturn))}
+                                </Typography>
+                                {selectedReturn.bookingId && (
+                                    <Typography variant="caption">
+                                        Linked Booking ID: {selectedReturn.bookingId}
+                                    </Typography>
+                                )}
                             </Box>
 
                             {selectedReturn.notes && (

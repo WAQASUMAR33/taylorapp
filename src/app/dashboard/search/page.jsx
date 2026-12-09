@@ -1,3 +1,5 @@
+import { phoneSearchConditions } from "@/lib/customerPhoneSearch.mjs";
+
 
 import prisma from "@/lib/prisma";
 import Link from "next/link";
@@ -38,7 +40,7 @@ export default async function SearchPage({ searchParams }) {
             where: {
                 OR: [
                     { name: { contains: query } },
-                    { phone: { contains: query } },
+                    ...phoneSearchConditions(query),
                     { email: { contains: query } }
                 ]
             },

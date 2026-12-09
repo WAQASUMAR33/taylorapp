@@ -1,3 +1,4 @@
+import { canViewSaleReturns } from "@/lib/saleReturnPermissions";
 import prisma from "@/lib/prisma";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -15,12 +16,23 @@ export const metadata = {
 
 export default async function SaleReturnsPage() {
     const session = await getServerSession(authOptions);
+
+    if (!canViewSaleReturns(session)) {
+        return (
+            <Box sx={{ p: 3 }}>
+                <Typography color="error">
+                    You do not have permission to view sale returns.
+                </Typography>
+            </Box>
+        );
+    }
+
     const bid = getScopedBranchId(session);
     const [returns, customers, products, banks, allBranches] = await Promise.all([
         prisma.sale_return.findMany({
             where: bid !== null ? { branchId: bid } : undefined,
             include: {
-                customer: { select: { id: true, name: true, phone: true, address: true } },
+                customer: { select: { id: true, name: true, phone: true, address: true, fatherName: true, measurementNo: true } },
                 bank: { select: { id: true, name: true } },
                 branch: { select: { id: true, name: true, code: true, slogan: true, phone: true, address: true, logo: true, notes: true } },
                 items: {
@@ -32,7 +44,7 @@ export default async function SaleReturnsPage() {
             orderBy: { returnDate: "desc" }
         }),
         prisma.customer.findMany({
-            select: { id: true, name: true, phone: true, address: true },
+            select: { id: true, name: true, phone: true, address: true, fatherName: true, measurementNo: true },
             orderBy: { name: "asc" }
         }),
         prisma.product.findMany({
@@ -55,11 +67,15 @@ export default async function SaleReturnsPage() {
     const serializedReturns = returns.map(r => ({
         ...r,
         totalAmount: parseFloat(r.totalAmount.toString()),
+        cashRefundAmount: r.cashRefundAmount == null
+            ? null : Number(r.cashRefundAmount),
         items: r.items.map(item => ({
             ...item,
             quantity: parseFloat(item.quantity.toString()),
             unitPrice: parseFloat(item.unitPrice.toString()),
-            totalPrice: parseFloat(item.totalPrice.toString())
+            totalPrice: parseFloat(item.totalPrice.toString()),
+            costPrice: item.costPrice == null
+                ? null : Number(item.costPrice)
         }))
     }));
 

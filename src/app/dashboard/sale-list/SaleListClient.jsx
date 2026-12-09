@@ -1,5 +1,10 @@
 "use client";
 
+import { formatMoney } from "@/lib/formatMoney.mjs";
+
+import { matchesCustomerPhone } from "@/lib/customerPhoneSearch.mjs";
+
+
 import { useState, useMemo } from "react";
 import { useSession } from "next-auth/react";
 import { checkPermission } from "@/lib/permissions";
@@ -15,7 +20,7 @@ import {
 } from "lucide-react";
 
 function fmt(n) {
-    return "Rs. " + parseFloat(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return "Rs. " + formatMoney(n || 0);
 }
 
 function fmtDate(d) {
@@ -194,7 +199,7 @@ export default function SaleListClient({ initialBills, branches = [] }) {
             const matchSearch = !q ||
                 (bill.billNumber || "").toLowerCase().includes(q) ||
                 (bill.customer?.name || "").toLowerCase().includes(q) ||
-                (bill.customer?.phone || "").includes(q) ||
+                matchesCustomerPhone(bill.customer?.phone, q) ||
                 (bill.customer?.address || "").toLowerCase().includes(q) ||
                 (bill.items || []).some(i => (i.product?.name || "").toLowerCase().includes(q));
 

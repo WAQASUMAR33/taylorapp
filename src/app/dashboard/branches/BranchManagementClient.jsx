@@ -200,6 +200,54 @@ export default function BranchManagementClient({ initialBranches }) {
         }
     };
 
+    const handleResetApprovalPin = async (branch) => {
+        const pin = window.prompt(
+            `Enter a new 4-digit Cashier Approvals PIN for ${branch.name}:`
+        );
+
+        if (pin === null) return;
+
+        if (!/^[0-9]{4}$/.test(pin)) {
+            window.alert("PIN must contain exactly 4 digits.");
+            return;
+        }
+
+        const confirmation = window.prompt(
+            "Re-enter the new PIN to confirm:"
+        );
+
+        if (confirmation === null) return;
+
+        if (pin !== confirmation) {
+            window.alert("PINs do not match.");
+            return;
+        }
+
+        try {
+            const response = await fetch("/api/approval-pin", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    action: "RESET",
+                    branchId: branch.id,
+                    pin
+                })
+            });
+
+            const data = await response.json();
+
+            if (!response.ok) {
+                throw new Error(data.error || "PIN reset failed.");
+            }
+
+            window.alert(
+                `Cashier Approvals PIN updated for ${branch.name}.`
+            );
+        } catch (error) {
+            window.alert(error.message || "PIN reset failed.");
+        }
+    };
+
     const handleDelete = async (branch) => {
         const hasRecords = (branch._count?.users || 0) + (branch._count?.bookings || 0) > 0;
         const confirmMsg = hasRecords
@@ -505,7 +553,7 @@ export default function BranchManagementClient({ initialBranches }) {
                                             {b.slogan ? (
                                                 <Typography variant="caption" sx={{ fontStyle: "italic", color: "#475569", fontWeight: 500, display: "flex", alignItems: "center", gap: 0.5 }}>
                                                     <Sparkles size={12} color="#f59e0b" />
-                                                    "{b.slogan}"
+                                                    &quot;{b.slogan}&quot;
                                                 </Typography>
                                             ) : (
                                                 <Typography variant="caption" color="text.disabled">—</Typography>
@@ -553,6 +601,15 @@ export default function BranchManagementClient({ initialBranches }) {
                                         <Box sx={{ display: "flex", justifyContent: "flex-end", gap: 1 }}>
                                             {canManage && (
                                                 <Tooltip title="Edit Branch Branding">
+                                                    <IconButton
+                                                        size="small"
+                                                        title="Set / Reset Cashier Approvals PIN"
+                                                        aria-label="Set or reset branch PIN"
+                                                        onClick={() => handleResetApprovalPin(b)}
+                                                        sx={{ color: "#b45309" }}
+                                                    >
+                                                        <span style={{ fontSize: 18 }}>🔒</span>
+                                                    </IconButton>
                                                     <IconButton size="small" onClick={() => handleOpenEdit(b)} sx={{ color: "#3b82f6" }}>
                                                         <Edit size={16} />
                                                     </IconButton>

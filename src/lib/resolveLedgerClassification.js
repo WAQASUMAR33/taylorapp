@@ -1,0 +1,320 @@
+import { verifyReturnPayments } from "@/lib/verifyReturnPayments";
+import { classifyLedgerPayment } from "./classifyLedgerPayment.mjs";
+
+export async function resolveLedgerClassification(
+    tx, booking, amount, receivingId
+) {
+    const unknown = {
+        productAmount: 0,
+        stitchingAmount: 0,
+        unclassifiedAmount: amount
+    };
+
+    const cents = value => Math.round(Number(value) * 100);
+
+    const rejectClassification = reason => {
+        console.warn("[ReceivingClassification]", JSON.stringify({
+            bookingId: booking.id,
+            bookingNumber: booking.bookingNumber,
+            receivingId,
+            reason
+        }));
+        return unknown;
+    };
+
+
+    if (cents(booking.transferredAmount || 0) !== 0) {
+        return rejectClassification("RULE_16");
+    }
+
+    const items = await tx.booking_item.findMany({
+        where: { bookingId: booking.id },
+        select: {
+            productId: true,
+            totalPrice: true,
+            returnedQuantity: true
+        }
+    });
+
+    if (!items.length || items.some(item =>
+        Number(item.returnedQuantity) > 0 ||
+        Number(item.totalPrice) < 0
+    )) {
+        return rejectClassification("RULE_32");
+    }
+
+    const edits = await tx.bookingedithistory.count({
+        where: { bookingId: booking.id }
+    });
+
+    const returns = await tx.sale_return.count({
+        where: { bookingId: booking.id }
+    });
+
+    if (returns) {
+        return rejectClassification("LINKED_SALE_RETURN");
+    }
+
+    if (edits) {
+        const history = await tx.bookingedithistory.findMany({
+            where: { bookingId: booking.id },
+            orderBy: [{ createdAt: "asc" }, { id: "asc" }]
+        });
+
+        const valid = history.length === edits &&
+            history.every((h, i) =>
+                h.branchId === booking.branchId &&
+                h.customerId === booking.customerId &&
+                cents(h.advanceAmount) === 0 &&
+                cents(h.revisedTotal) - cents(h.previousTotal)
+                    === cents(h.adjustment) &&
+                (cents(h.adjustment) === 0 || h.ledgerEntryId != null) &&
+                (i === 0 ||
+                    cents(history[i - 1].revisedTotal)
+                    === cents(h.previousTotal))
+            );
+
+        if (!valid) {
+            return rejectClassification("UNVERIFIED_BOOKING_EDIT");
+        }
+
+        for (const h of history) {
+            if (cents(h.adjustment) === 0) continue;
+
+            const entry = await tx.ledgerentry.findUnique({
+                where: { id: h.ledgerEntryId }
+            });
+
+            if (!entry ||
+                entry.bookingId !== booking.id ||
+                entry.branchId !== booking.branchId ||
+                entry.customerId !== h.billingCustomerId ||
+                entry.receivingId != null ||
+                cents(entry.amount) !== Math.abs(cents(h.adjustment)) ||
+                entry.type !== (
+                    cents(h.adjustment) > 0 ? "DEBIT" : "CREDIT"
+                )) {
+                return rejectClassification("INVALID_EDIT_LEDGER");
+            }
+        }
+
+        const latest = history[history.length - 1];
+
+        if (cents(latest.revisedTotal) <
+            cents(booking.totalAmount)) {
+            return rejectClassification("EDIT_TOTAL_MISMATCH");
+        }
+    }
+
+    let product = 0;
+    let stitching = 0;
+
+    for (const item of items) {
+        if (item.productId) {
+            product += cents(item.totalPrice);
+        } else {
+            stitching += cents(item.totalPrice);
+        }
+    }
+
+    const total = cents(booking.totalAmount);
+    const paid = cents(booking.advanceAmount);
+
+    // Account for additional booking-level discounts.
+    const additionalDiscount = product + stitching - total;
+
+    if (!Number.isSafeInteger(additionalDiscount) ||
+        additionalDiscount < 0) {
+        return rejectClassification("RULE_64");
+    }
+
+    const discountEntries = await tx.ledgerentry.findMany({
+        where: {
+            bookingId: booking.id,
+            customerId: booking.billingCustomerId || booking.customerId,
+            branchId: booking.branchId,
+            type: "CREDIT",
+            receivingId: null,
+            OR: [
+                {
+                    description: {
+                        startsWith: "Discount granted for Booking #"
+                    }
+                },
+                {
+                    description: {
+                        startsWith: "Checkout discount for Booking #"
+                    }
+                }
+            ]
+        },
+        select: { amount: true }
+    });
+
+    const recordedDiscount = discountEntries.reduce(
+        (sum, entry) => sum + cents(entry.amount),
+        0
+    );
+
+    const currentDiscount = cents(
+        booking.classificationCurrentDiscount || 0
+    );
+
+    if (!Number.isSafeInteger(currentDiscount) ||
+        currentDiscount < 0 ||
+        recordedDiscount + currentDiscount !== additionalDiscount) {
+        return rejectClassification("RULE_102");
+    }
+
+    if (additionalDiscount > 0) {
+        if (product > 0) {
+            // Mixed bookings: discount applies to product only.
+            if (additionalDiscount > product) {
+                return rejectClassification("RULE_109");
+            }
+
+            product -= additionalDiscount;
+        } else {
+            // Stitching-only booking.
+            if (additionalDiscount > stitching) {
+                return rejectClassification("RULE_116");
+            }
+
+            stitching -= additionalDiscount;
+        }
+    }
+
+    if (product + stitching !== total) {
+        return rejectClassification("RULE_124");
+    }
+
+    const allocations = await tx.ledgerpaymentallocation.findMany({
+        where: { bookingId: booking.id }
+    });
+
+    const receipts = await tx.receiving.findMany({
+        where: {
+            OR: [
+                { bookingId: booking.id },
+                { id: { in: allocations.map(a => a.receivingId) } }
+            ],
+            id: { not: receivingId }
+        }
+    });
+
+    const allocationMap = new Map(
+        allocations.map(a => [a.receivingId, a])
+    );
+
+    let verifiedPaid = 0;
+    let savedProduct = 0;
+    let savedStitching = 0;
+
+    for (const receipt of receipts) {
+        if (
+            receipt.source === "TRANSFER" &&
+            cents(receipt.amount) >= 0 &&
+            receipt.branchId === booking.branchId &&
+            !receipt.voidedAt &&
+            !allocationMap.has(receipt.id)
+        ) {
+            continue;
+        }
+
+        if (receipt.voidedAt) return rejectClassification("RULE_150");
+
+        // Manual receipt-level corrections cannot safely
+        // establish the allocation of an individual booking.
+        if (receipt.classificationVersion === 3) {
+            return rejectClassification("RULE_155");
+        }
+
+        const allocation = allocationMap.get(receipt.id);
+
+        if (receipt.classificationVersion === 1 ||
+            receipt.classificationVersion === 2) {
+
+            const values = receipt.classificationVersion === 1
+                ? [
+                    allocation?.productAmount,
+                    allocation?.stitchingAmount,
+                    allocation?.unclassifiedAmount,
+                    allocation?.amount
+                ]
+                : [
+                    receipt.productReceivingAmount,
+                    receipt.stitchingReceivingAmount,
+                    receipt.unclassifiedReceivingAmount,
+                    receipt.amount
+                ];
+
+            if (values.some(v => v == null)) {
+                return rejectClassification("RULE_178");
+            }
+
+            const [p, s, u, a] = values.map(cents);
+
+            if (![p, s, u, a].every(
+                n => Number.isSafeInteger(n) && n >= 0
+            ) || p + s + u !== a || u > 0) {
+                return rejectClassification("RULE_186");
+            }
+
+            savedProduct += p;
+            savedStitching += s;
+        }
+
+        if (allocation) {
+            if (allocation.unclassifiedAmount != null &&
+                Number(allocation.unclassifiedAmount) > 0) {
+                return rejectClassification("RULE_196");
+            }
+
+            verifiedPaid += cents(allocation.amount);
+        } else if (
+            ["ADVANCE", "RECEIVING"].includes(
+                String(receipt.source).toUpperCase()
+            )
+        ) {
+            verifiedPaid += cents(receipt.amount);
+        } else {
+            return rejectClassification("RULE_207");
+        }
+    }
+
+    if (allocations.some(a =>
+        !receipts.some(r => r.id === a.receivingId)
+    )) {
+        return rejectClassification("RULE_214");
+    }
+
+    if (verifiedPaid !== paid) return rejectClassification("RULE_217");
+
+    if (savedProduct > Math.min(product, paid) ||
+        savedStitching > Math.max(0, paid - product)) {
+        return rejectClassification("RULE_221");
+    }
+
+    try {
+        const verification = await verifyReturnPayments(tx, booking, {
+            excludeReceivingId: receivingId,
+            classificationOnly: true
+        });
+
+        if (cents(verification.netPaid) !== paid) {
+            return rejectClassification("RULE_231");
+        }
+    } catch {
+        return rejectClassification("RULE_234");
+    }
+
+    return classifyLedgerPayment({
+        amount,
+        productTotal: product / 100,
+        stitchingTotal: stitching / 100,
+        bookingTotal: booking.totalAmount,
+        previouslyPaid: booking.advanceAmount,
+        outstanding: booking.remainingAmount,
+        verified: verifiedPaid === paid
+    });
+}

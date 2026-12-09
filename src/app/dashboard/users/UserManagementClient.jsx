@@ -47,7 +47,7 @@ const MODULES = [
     { key: "stitching-expenses", label: "Stitching Expenses", icon: Receipt, actions: ["view", "create", "edit", "delete"] },
     { key: "stitching-expense-titles", label: "Stitching Expense Titles", icon: Tags, actions: ["view", "create", "edit", "delete"] },
     { key: "ledger", label: "Ledger", icon: BookText, actions: ["view", "create"] },
-    { key: "receiving-transactions", label: "Transaction Roster", icon: ReceiptText, actions: ["view", "receive_cash"] },
+    { key: "receiving-transactions", label: "Transaction Roster", icon: ReceiptText, actions: ["view", "receive_cash", "classify_receiving"] },
     { key: "categories", label: "Account Categories", icon: Tags, actions: ["view", "create", "edit", "delete"] },
     { key: "stitching-options", label: "Stitching Option Pricing", icon: SlidersHorizontal, actions: ["view", "create", "edit", "delete"] },
     { key: "branches", label: "Branch Management", icon: Store, actions: ["view", "create", "edit", "delete"] },
@@ -84,6 +84,7 @@ const ACTION_COLORS = {
     edit: { bg: "#fef3c7", color: "#92400e" },
     delete: { bg: "#fee2e2", color: "#991b1b" },
     receive_cash: { bg: "#dcfce7", color: "#15803d" },
+    classify_receiving: { bg: "#fef3c7", color: "#92400e" },
 };
 
 const ACTION_LABELS = {
@@ -92,13 +93,14 @@ const ACTION_LABELS = {
     edit: "Edit",
     delete: "Delete",
     receive_cash: "Receive Cash",
+    classify_receiving: "Correct Classification",
 };
 
 function getDefaultPermissions(role) {
     if (role === "ADMIN") return FULL_PERMISSIONS;
     if (role === "MANAGER") return Object.fromEntries(
         MODULES.map(m => [m.key, Object.fromEntries(
-            m.actions.map(a => [a, m.key !== "users" && m.key !== "branches" && m.key !== "settings"])
+            m.actions.map(a => [a, a !== "classify_receiving" && m.key !== "users" && m.key !== "branches" && m.key !== "settings"])
         )])
     );
     if (role === "CASHIER") return Object.fromEntries(
@@ -106,7 +108,7 @@ function getDefaultPermissions(role) {
             m.key,
             Object.fromEntries(m.actions.map(a => {
                 if (m.key === "bookings") return [a, a === "view" || a === "receive_cash"];
-                if (m.key === "receiving-transactions") return [a, true];
+                if (m.key === "receiving-transactions") return [a, a !== "classify_receiving"];
                 if (m.key === "ledger") return [a, true];
                 if (["dashboard", "customers", "sale-list"].includes(m.key)) return [a, a === "view"];
                 return [a, false];

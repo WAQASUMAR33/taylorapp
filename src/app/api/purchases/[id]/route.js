@@ -29,7 +29,7 @@ export async function DELETE(req, { params }) {
 
             // 2. Revert Product Stock and create stock movements
             for (const item of purchase.items) {
-                await tx.product.update({
+                const updatedStock = await tx.product.update({
                     where: { id: item.productId },
                     data: {
                         quantity: { decrement: item.quantity }
@@ -42,6 +42,9 @@ export async function DELETE(req, { params }) {
                         type: 'OUT',
                         quantity: item.quantity,
                         unitCost: item.unitCost,
+                        movementReason: "PURCHASE_REVERSAL",
+                        previousQuantity: updatedStock.quantity.plus(item.quantity),
+                        remainingQuantity: updatedStock.quantity,
                         notes: `Purchase Deletion Reversal: ${purchase.invoiceNumber}`
                     }
                 });

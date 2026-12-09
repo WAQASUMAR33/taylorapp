@@ -1,5 +1,7 @@
 "use client";
 
+import { formatMoney } from "@/lib/formatMoney.mjs";
+
 import { useState, useEffect } from "react";
 import {
     Box,
@@ -924,7 +926,7 @@ export default function SettingsClient() {
                                                             {row.category || "—"}
                                                         </TableCell>
                                                         <TableCell sx={{ fontSize: "0.75rem", fontWeight: 600 }}>
-                                                            Rs. {parseFloat(row.balance || 0).toLocaleString()}
+                                                            Rs. {formatMoney(parseFloat(row.balance || 0))}
                                                         </TableCell>
                                                     </TableRow>
                                                 ))}

@@ -1,7 +1,16 @@
+import { saveDirectReceivingClassification } from "@/lib/saveDirectReceivingClassification";
+import { allocateLedgerPayment } from "@/lib/allocateLedgerPayment";
+import { planBranchPayment } from "@/lib/planBranchPayment";
+import { preventDuplicateBookingPayment } from "@/lib/preventDuplicateBookingPayment";
+import { enforceDrWarning, drWarningResponse } from "@/lib/checkDrBalance";
+import { recordBranchPaymentAllocation } from "@/lib/branchPaymentAllocation";
+import { adjustCustomerBranchBalance } from "@/lib/customerBranchAccounting";
+import { randomUUID } from "node:crypto";
 import prisma from "@/lib/prisma";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { checkPermission } from "@/lib/permissions";
 import { getNextCustomerId } from "@/lib/customerHelper";
 
 // ── Account helpers ───────────────────────────────────────────────────────────
@@ -61,10 +70,58 @@ export async function POST(req) {
             );
         }
 
-        let totalPayAmt = parseFloat(paymentAmount) || 0;
-        let totalDiscountAmt = parseFloat(discountAmount) || 0;
+        const validMoney = value => {
+            const n = Number(value);
+            return Number.isFinite(n) &&
+                n >= 0 &&
+                n <= 99999999.99 &&
+                Math.abs(n * 100 - Math.round(n * 100)) < 0.000001;
+        };
+
+        if (!validMoney(paymentAmount) || !validMoney(discountAmount)) {
+            return NextResponse.json(
+                { error: "Invalid payment or discount amount" },
+                { status: 400 }
+            );
+        }
+
+        if (Array.isArray(bookingAllocations) &&
+            bookingAllocations.some(a =>
+                !a || !validMoney(a.paymentAmount ?? 0) ||
+                !validMoney(a.discountAmount ?? 0))) {
+            return NextResponse.json(
+                { error: "Invalid booking allocation amount" },
+                { status: 400 }
+            );
+        }
+
+        let totalPayAmt = Number(paymentAmount);
+        let totalDiscountAmt = Number(discountAmount);
         const resolvedBankId = bankId ? parseInt(bankId) : null;
         const resolvedMethod = (paymentMethod || 'CASH').toUpperCase();
+        const userRole = String(session?.user?.role || '').trim().toUpperCase();
+        const isStaffSubmission = userRole === 'STAFF';
+
+        if (!session?.user) {
+            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+        }
+        if (isStaffSubmission && totalPayAmt > 0 && !['CASH', 'BANK'].includes(resolvedMethod)) {
+            return NextResponse.json({ error: 'Unsupported payment method' }, { status: 400 });
+        }
+        if (isStaffSubmission && resolvedMethod === 'BANK' && !resolvedBankId) {
+            return NextResponse.json({ error: 'A bank must be selected for bank payments' }, { status: 400 });
+        }
+
+        const isAdmin = userRole === "ADMIN" || Boolean(session.user.isAdmin);
+        const canReceivePayment = isAdmin || userRole === "CASHIER" ||
+            Boolean(checkPermission(session, "bookings", "receive_cash"));
+
+        if (!canReceivePayment) {
+            return NextResponse.json(
+                { error: "You do not have payment receiving permission" },
+                { status: 403 }
+            );
+        }
 
         const result = await prisma.$transaction(async (tx) => {
             const bookings = await tx.booking.findMany({
@@ -81,6 +138,19 @@ export async function POST(req) {
             if (!bookings || bookings.length === 0) {
                 throw new Error("No matching bookings found");
             }
+            if (bookings.some(b => !b.isConfirmed ||
+                ["CANCELLED", "RETURNED"].includes(b.status))) {
+                throw new Error("One or more bookings are not eligible for payment");
+            }
+
+            if (!isAdmin) {
+                const ownBranchId = Number.parseInt(session.user.branchId, 10);
+                if (!Number.isInteger(ownBranchId) || ownBranchId <= 0 || bookings.some(b => Number(b.branchId) !== ownBranchId)) {
+                    throw new Error('You can only submit payments for bookings in your own branch');
+                }
+            }
+
+            await preventDuplicateBookingPayment(tx, targetBookingIds);
 
             // Preserve the caller's requested order
             const orderedBookings = targetBookingIds
@@ -135,13 +205,104 @@ export async function POST(req) {
                 }
             }
 
+            // Apply financial validation to all user roles.
+            {
+                const billingId = orderedBookings[0].billingCustomerId || orderedBookings[0].customerId;
+                if (!billingId || orderedBookings.some(b => (b.billingCustomerId || b.customerId) !== billingId)) {
+                    throw new Error("Selected bookings must belong to the same billing customer");
+                }
+
+                if (bookings.length !== targetBookingIds.length) {
+                    throw new Error("Invalid or duplicate booking selection");
+                }
+
+                const allocated = Array.from(allocationMap.values()).reduce(
+                    (sum, a) => sum + Number(a.paymentAmount || 0), 0
+                );
+
+                if (!Number.isFinite(allocated) || Math.abs(allocated - totalPayAmt) > 0.005) {
+                    throw new Error("Payment allocation does not match the submitted amount");
+                }
+
+                if (allocated > 0 && !["CASH", "BANK"].includes(resolvedMethod)) {
+                    throw new Error("Unsupported payment method");
+                }
+
+                if (allocated > 0 && resolvedMethod === "BANK") {
+                    const bank = resolvedBankId
+                        ? await tx.bank.findUnique({ where: { id: resolvedBankId } })
+                        : null;
+                    if (!bank || !bank.isActive) {
+                        throw new Error("Invalid or inactive bank account");
+                    }
+                }
+            }
+
+            // Validate discounts for every user role.
+            const selectedIds = new Set(orderedBookings.map(b => b.id));
+
+            let validatedDiscount = 0;
+
+            for (const [id, alloc] of allocationMap) {
+                if (!selectedIds.has(id)) {
+                    throw new Error("Invalid booking allocation");
+                }
+
+                const booking = orderedBookings.find(b => b.id === id);
+                const discount = Number(alloc.discountAmount);
+                const remaining = Number(booking.remainingAmount);
+
+                if (!Number.isFinite(discount) ||
+                    discount < 0 ||
+                    discount > remaining ||
+                    Math.abs(discount * 100 - Math.round(discount * 100)) > 0.000001) {
+                    throw new Error("Invalid discount for selected booking");
+                }
+
+                if (discount > 0) {
+                    const previousReturn = await tx.sale_return.findFirst({
+                        where: { bookingId: id },
+                        select: { id: true }
+                    });
+
+                    if (previousReturn) {
+                        throw new Error(
+                            "Additional discount after a sale return requires accounting review."
+                        );
+                    }
+                }
+
+                validatedDiscount += discount;
+            }
+
+            if (!Number.isFinite(totalDiscountAmt) ||
+                Math.abs(validatedDiscount - totalDiscountAmt) > 0.005) {
+                throw new Error("Discount allocation does not match submitted discount");
+            }
+
+            if (totalPayAmt > 0) {
+                const warningBooking = orderedBookings[0];
+
+                await enforceDrWarning(tx, body, {
+                    customerId: warningBooking.billingCustomerId || warningBooking.customerId,
+                    payment: totalPayAmt,
+                    discount: Number(validatedDiscount.toFixed(2))
+                });
+            }
+
             const updatedBookings = [];
+            const deliveryRecords = [];
+            const processedDeliveryItems = new Set();
 
             // 1. Process delivery and financial updates for each target booking
             for (const booking of orderedBookings) {
                 const bId = booking.id;
                 const alloc = allocationMap.get(bId) || { paymentAmount: 0, discountAmount: 0, itemsDelivery: [] };
-                const bPayAmt = alloc.paymentAmount;
+                // Staff payments remain pending until cashier approval.
+                const bPayAmt = isStaffSubmission ? 0 : Math.min(
+                    alloc.paymentAmount,
+                    Math.max(0, Number(booking.remainingAmount) - alloc.discountAmount)
+                );
                 const bDiscountAmt = alloc.discountAmount;
                 const bTotalDeduction = bPayAmt + bDiscountAmt;
                 const bItemsDelivery = alloc.itemsDelivery || (Array.isArray(itemsDelivery)
@@ -154,11 +315,37 @@ export async function POST(req) {
                         const item = booking.items.find(i => i.id === parseInt(delInfo.itemId));
                         if (!item) continue;
 
-                        const delNow = parseFloat(delInfo.deliverNowQty) || 0;
-                        const totalQty = parseFloat(item.quantity) || 1;
+                        const delNow = Number(delInfo.deliverNowQty ?? 0);
+                        const originalQty = Number(item.quantity);
+                        const totalQty = originalQty -
+                            Number(item.returnedQuantity || 0);
 
                         if (item.itemStatus === "DELIVERED") continue;
-                        if (delNow <= 0) continue;
+
+                        if (Number(item.returnedQuantity || 0) >= Number(item.quantity)) {
+                            continue;
+                        }
+
+                        if (delNow === 0) continue;
+                        if (delNow < 0) {
+                            throw new Error("Invalid delivery quantity");
+                        }
+
+                        if (!Number.isFinite(delNow) ||
+                            delNow > totalQty ||
+                            processedDeliveryItems.has(item.id)) {
+                            throw new Error("Invalid or duplicate delivery quantity");
+                        }
+
+                        processedDeliveryItems.add(item.id);
+
+                        deliveryRecords.push({
+                            bookingId: bId,
+                            bookingNumber: booking.bookingNumber,
+                            itemId: item.id,
+                            quantity: delNow,
+                            outstandingBefore: Number(booking.remainingAmount)
+                        });
 
                         if (delNow >= totalQty) {
                             await tx.booking_item.update({
@@ -166,19 +353,33 @@ export async function POST(req) {
                                 data: { itemStatus: "DELIVERED" }
                             });
                         } else {
-                            const remainingQty = totalQty - delNow;
-                            const unitP = parseFloat(item.unitPrice) || 0;
-                            const originalTotalPrice = parseFloat(item.totalPrice) || (totalQty * unitP);
-                            const pricePerUnit = totalQty > 0 ? (originalTotalPrice / totalQty) : unitP;
+                            const remainingQty = originalQty - delNow;
+                            const ratio = delNow / originalQty;
+                            const originalTotalPrice = Number(item.totalPrice);
+                            const originalDiscount = Number(item.discount || 0);
 
-                            const remTotalPrice = Math.round((remainingQty * pricePerUnit) * 100) / 100;
-                            const delTotalPrice = Math.round((delNow * pricePerUnit) * 100) / 100;
+                            const delTotalPrice = Math.round(
+                                originalTotalPrice * ratio * 100
+                            ) / 100;
+
+                            const remTotalPrice = Math.round(
+                                (originalTotalPrice - delTotalPrice) * 100
+                            ) / 100;
+
+                            const deliveredDiscount = Math.round(
+                                originalDiscount * ratio * 100
+                            ) / 100;
+
+                            const remainingDiscount = Math.round(
+                                (originalDiscount - deliveredDiscount) * 100
+                            ) / 100;
 
                             await tx.booking_item.update({
                                 where: { id: item.id },
                                 data: {
                                     quantity: remainingQty,
-                                    totalPrice: remTotalPrice
+                                    totalPrice: remTotalPrice,
+                                    discount: remainingDiscount
                                 }
                             });
 
@@ -191,7 +392,7 @@ export async function POST(req) {
                                     totalPrice: delTotalPrice,
                                     costPrice: item.costPrice,
                                     cuttingCost: item.cuttingCost,
-                                    discount: item.discount,
+                                    discount: deliveredDiscount,
                                     materialCost: item.materialCost,
                                     stitchingCost: item.stitchingCost,
                                     stitchingType: item.stitchingType,
@@ -259,14 +460,20 @@ export async function POST(req) {
                 // Check item delivery status for booking status
                 const allBookingItems = await tx.booking_item.findMany({
                     where: { bookingId: bId },
-                    select: { id: true, itemStatus: true }
+                    select: { id: true, itemStatus: true, quantity: true, returnedQuantity: true }
                 });
-                const hasUndelivered = allBookingItems.some(i => i.itemStatus !== "DELIVERED");
+                const activeBookingItems = allBookingItems.filter(i =>
+                    Number(i.quantity) > Number(i.returnedQuantity || 0)
+                );
+
+                const hasUndelivered = activeBookingItems.some(
+                    i => i.itemStatus !== "DELIVERED"
+                );
 
                 let newBookingStatus = booking.status;
                 if (!hasUndelivered && allBookingItems.length > 0) {
                     newBookingStatus = updatedRemaining === 0 ? "PAID" : "TRANSFERRED_TO_LEDGER";
-                } else if (allBookingItems.some(i => i.itemStatus === "DELIVERED")) {
+                } else if (activeBookingItems.some(i => i.itemStatus === "DELIVERED")) {
                     newBookingStatus = "PARTIALLY_DELIVERED";
                 }
 
@@ -281,6 +488,12 @@ export async function POST(req) {
                     }
                 });
 
+                for (const record of deliveryRecords) {
+                    if (record.bookingId === bId) {
+                        record.outstandingAfter = updatedRemaining;
+                    }
+                }
+
                 updatedBookings.push(updatedB);
             }
 
@@ -289,33 +502,95 @@ export async function POST(req) {
             const effectiveBillingId = primaryBooking.billingCustomerId || primaryBooking.customerId;
             const billingName = primaryBooking.billingCustomer?.name || primaryBooking.customer?.name || "Customer";
             const payEntryDate = new Date();
-            const branchId = primaryBooking.branchId || session?.user?.branchId || 1;
+            const branchId = Number(session.user.branchId);
+            if (![1, 2].includes(branchId)) {
+                throw new Error("A valid receiving branch is required");
+            }
 
-            const actualTotalPay = Array.from(allocationMap.values()).reduce((sum, a) => sum + (a.paymentAmount || 0), 0);
+            const submittedBookingPay = Array.from(allocationMap.values()).reduce((sum, a) => sum + (a.paymentAmount || 0), 0);
+            const actualTotalPay = isStaffSubmission ? 0 : orderedBookings.reduce((sum, booking) => {
+                const alloc = allocationMap.get(booking.id);
+                if (!alloc) return sum;
+                return sum + Math.min(
+                    alloc.paymentAmount,
+                    Math.max(0, Number(booking.remainingAmount) - alloc.discountAmount)
+                );
+            }, 0);
             const actualTotalDiscount = Array.from(allocationMap.values()).reduce((sum, a) => sum + (a.discountAmount || 0), 0);
+
+            const requiresDeliveryVerification = deliveryRecords.some(
+                record => record.outstandingAfter > 0
+            );
+
+            if (isStaffSubmission &&
+                (submittedBookingPay > 0 || requiresDeliveryVerification)) {
+                const pendingAllocations = orderedBookings
+                    .map(booking => ({ bookingId: booking.id, amount: Number(allocationMap.get(booking.id)?.paymentAmount || 0) }))
+                    .filter(item => item.amount > 0);
+                await tx.pendingpayment.create({
+                    data: {
+                        customerId: effectiveBillingId,
+                        bookingId: primaryBooking.id,
+                        amount: submittedBookingPay,
+                        paymentMethod: resolvedMethod,
+                        bankId: resolvedMethod === 'BANK' ? resolvedBankId : null,
+                        source: submittedBookingPay > 0 ? 'BOOKING_PAY' : 'DELIVERY',
+                        status: 'PENDING',
+                        description: deliveryRecords.length > 0
+                            ? (submittedBookingPay > 0
+                                ? "Payment and delivery verification"
+                                : "Unpaid delivery verification")
+                            : "Booking payment submitted for approval",
+                        payload: {
+                            allocations: pendingAllocations,
+                            deliveries: deliveryRecords,
+                            entryDate: payEntryDate.toISOString()
+                        },
+                        branchId,
+                        submittedById: Number.parseInt(session.user.id, 10)
+                    }
+                });
+            }
 
             if (actualTotalPay > 0) {
                 for (const booking of orderedBookings) {
                     const alloc = allocationMap.get(booking.id);
-                    const bPayAmt = alloc ? alloc.paymentAmount : 0;
+                    const bPayAmt = alloc ? Math.min(
+                        alloc.paymentAmount,
+                        Math.max(0, Number(booking.remainingAmount) - alloc.discountAmount)
+                    ) : 0;
                     if (bPayAmt <= 0) continue;
 
                     const descNotes = `Payment received for Booking #${booking.bookingNumber || booking.id}`;
 
                     const receiving = await tx.receiving.create({
                         data: {
-                            receiptNo: `REC-${booking.bookingNumber || booking.id}-${Date.now().toString().slice(-4)}`,
+                            receiptNo: `REC-${randomUUID()}`,
                             customerId: effectiveBillingId,
                             bookingId: booking.id,
                             amount: bPayAmt,
                             paymentMode: resolvedMethod,
                             bankId: resolvedBankId,
                             source: 'Receiving',
-                            branchId: booking.branchId || branchId || null,
+                            branchId,
                             receivingDate: payEntryDate,
                             description: descNotes
                         }
                     });
+
+                    await saveDirectReceivingClassification(
+                        tx,
+                        {
+                            ...booking,
+                            classificationCurrentDiscount:
+                                Number(alloc.discountAmount || 0),
+                            totalAmount: Number(booking.totalAmount)
+                                - Number(alloc.discountAmount || 0),
+                            remainingAmount: Number(booking.remainingAmount)
+                                - Number(alloc.discountAmount || 0)
+                        },
+                        receiving
+                    );
 
                     await tx.ledgerentry.create({
                         data: {
@@ -330,6 +605,17 @@ export async function POST(req) {
                         }
                     });
 
+                    await recordBranchPaymentAllocation(tx, {
+                        receivingId: receiving.id,
+                        customerId: effectiveBillingId,
+                        receivingBranchId: branchId,
+                        allocations: [{
+                            owningBranchId: booking.branchId,
+                            amount: bPayAmt.toFixed(2)
+                        }],
+                        actorId: Number(session.user.id)
+                    });
+
                     if (resolvedMethod === 'BANK' && resolvedBankId) {
                         const { acc: bankAcc, bank } = await getOrCreateBankAccount(tx, resolvedBankId);
                         await tx.ledgerentry.create({
@@ -340,7 +626,7 @@ export async function POST(req) {
                                 description: `Bank Received via ${bank.name} from ${billingName} for Booking #${booking.bookingNumber || booking.id}`,
                                 bookingId: booking.id,
                                 receivingId: receiving.id,
-                                branchId: booking.branchId || branchId || null,
+                                branchId,
                                 entryDate: payEntryDate
                             }
                         });
@@ -362,7 +648,7 @@ export async function POST(req) {
                                 description: `Cash received from ${billingName} for Booking #${booking.bookingNumber || booking.id}`,
                                 bookingId: booking.id,
                                 receivingId: receiving.id,
-                                branchId: booking.branchId || branchId || null,
+                                branchId,
                                 entryDate: payEntryDate
                             }
                         });
@@ -382,136 +668,144 @@ export async function POST(req) {
 
             // Adjust customer ledger balance for discount granted
             if (actualTotalDiscount > 0) {
+                for (const booking of orderedBookings) {
+                    const discount = Number(
+                        allocationMap.get(booking.id)?.discountAmount || 0
+                    );
+                    if (discount <= 0) continue;
+
+                    await tx.ledgerentry.create({
+                        data: {
+                            customerId: effectiveBillingId,
+                            type: "CREDIT",
+                            amount: discount,
+                            description: `Discount granted for Booking #${booking.bookingNumber || booking.id}`,
+                            bookingId: booking.id,
+                            branchId: booking.branchId || null,
+                            entryDate: new Date()
+                        }
+                    });
+
+                    await adjustCustomerBranchBalance(tx, {
+                        customerId: effectiveBillingId,
+                        branchId: booking.branchId,
+                        adjustment: (-Number(discount)).toFixed(2)
+                    });
+                }
+
                 await tx.customer.update({
                     where: { id: effectiveBillingId },
                     data: { balance: { decrement: actualTotalDiscount } }
                 });
             }
 
-            // 3. Excess payment allocation (if any payment remains after paying all selected bookings)
-            const excessPayment = Math.max(0, totalPayAmt - actualTotalPay);
-            if (excessPayment > 0) {
-                const otherUnpaid = await tx.booking.findMany({
-                    where: {
-                        id: { notIn: targetBookingIds },
-                        OR: [
-                            { customerId: effectiveBillingId },
-                            { billingCustomerId: effectiveBillingId }
-                        ],
-                        remainingAmount: { gt: 0 },
-                        status: { notIn: ["CANCELLED"] }
-                    },
-                    orderBy: { bookingDate: "asc" }
+            // Apply surplus to outstanding debt before retaining customer credit.
+            const excessPayment = Math.round(
+                Math.max(0, totalPayAmt - actualTotalPay) * 100
+            ) / 100;
+
+            if (!isStaffSubmission && excessPayment > 0) {
+                const description = "Excess booking payment - customer balance allocation";
+
+                const receiving = await tx.receiving.create({
+                    data: {
+                        receiptNo: `REC-${randomUUID()}`,
+                        customerId: effectiveBillingId,
+                        amount: excessPayment,
+                        paymentMode: resolvedMethod,
+                        bankId: resolvedMethod === "BANK" ? resolvedBankId : null,
+                        source: "Ledger",
+                        branchId,
+                        receivingDate: payEntryDate,
+                        description
+                    }
                 });
 
-                let remExcess = excessPayment;
-                for (const ob of otherUnpaid) {
-                    if (remExcess <= 0) break;
-                    const obRem = parseFloat(ob.remainingAmount || 0);
-                    const obAdv = parseFloat(ob.advanceAmount || 0);
-                    const alloc = Math.min(obRem, remExcess);
-                    const newObRem = Math.max(0, obRem - alloc);
-                    const newObAdv = obAdv + alloc;
-                    const newObStatus = newObRem <= 0 ? "Clear" : "Partially Pending";
-
-                    await tx.booking.update({
-                        where: { id: ob.id },
-                        data: {
-                            remainingAmount: newObRem,
-                            advanceAmount: newObAdv,
-                            billStatus: newObStatus,
-                            status: newObRem <= 0 && (ob.status === "DELIVERED" || ob.status === "PARTIALLY_DELIVERED") ? "PAID" : ob.status
-                        }
-                    });
-
-                    const descNotes = `Excess payment allocated to Booking #${ob.bookingNumber || ob.id}`;
-                    const rec = await tx.receiving.create({
-                        data: {
-                            receiptNo: `REC-${ob.bookingNumber || ob.id}-${Date.now().toString().slice(-4)}`,
-                            customerId: effectiveBillingId,
-                            bookingId: ob.id,
-                            amount: alloc,
-                            paymentMode: resolvedMethod,
-                            bankId: resolvedBankId,
-                            source: 'Receiving',
-                            branchId: ob.branchId || branchId || null,
-                            receivingDate: payEntryDate,
-                            description: descNotes
-                        }
-                    });
-
-                    await tx.ledgerentry.create({
-                        data: {
-                            customerId: effectiveBillingId,
-                            type: 'CREDIT',
-                            amount: alloc,
-                            description: descNotes,
-                            bookingId: ob.id,
-                            receivingId: rec.id,
-                            branchId: ob.branchId || branchId || null,
-                            entryDate: payEntryDate
-                        }
-                    });
-
-                    await tx.customer.update({
-                        where: { id: effectiveBillingId },
-                        data: { balance: { decrement: alloc } }
-                    });
-
-                    if (resolvedMethod === 'BANK' && resolvedBankId) {
-                        const { acc: bankAcc, bank } = await getOrCreateBankAccount(tx, resolvedBankId);
-                        await tx.ledgerentry.create({
-                            data: {
-                                customerId: bankAcc.id,
-                                type: 'DEBIT',
-                                amount: alloc,
-                                description: `Bank Received via ${bank.name} from ${billingName} for Booking #${ob.bookingNumber || ob.id}`,
-                                bookingId: ob.id,
-                                receivingId: rec.id,
-                                branchId: ob.branchId || branchId || null,
-                                entryDate: payEntryDate
-                            }
-                        });
-                        await tx.customer.update({
-                            where: { id: bankAcc.id },
-                            data: { balance: { increment: alloc } }
-                        });
-                        await tx.bank.update({
-                            where: { id: resolvedBankId },
-                            data: { balance: { increment: alloc } }
-                        });
-                    } else {
-                        const cashAcc = await getOrCreateCashAccount(tx);
-                        await tx.ledgerentry.create({
-                            data: {
-                                customerId: cashAcc.id,
-                                type: 'DEBIT',
-                                amount: alloc,
-                                description: `Cash received from ${billingName} for Booking #${ob.bookingNumber || ob.id}`,
-                                bookingId: ob.id,
-                                receivingId: rec.id,
-                                branchId: ob.branchId || branchId || null,
-                                entryDate: payEntryDate
-                            }
-                        });
-                        await tx.customer.update({
-                            where: { id: cashAcc.id },
-                            data: { balance: { increment: alloc } }
-                        });
+                await tx.ledgerentry.create({
+                    data: {
+                        customerId: effectiveBillingId,
+                        type: "CREDIT",
+                        amount: excessPayment,
+                        description,
+                        receivingId: receiving.id,
+                        branchId,
+                        entryDate: payEntryDate
                     }
+                });
 
-                    remExcess -= alloc;
+                await tx.customer.update({
+                    where: { id: effectiveBillingId },
+                    data: { balance: { decrement: excessPayment } }
+                });
+
+                // Allocate surplus against outstanding debt across branches.
+                const excessBranchAllocations = await planBranchPayment(tx, {
+                    customerId: effectiveBillingId,
+                    receivingBranchId: Number(branchId),
+                    amount: excessPayment
+                });
+
+                await recordBranchPaymentAllocation(tx, {
+                    receivingId: receiving.id,
+                    customerId: effectiveBillingId,
+                    receivingBranchId: Number(branchId),
+                    allocations: excessBranchAllocations,
+                    actorId: Number(session.user.id)
+                });
+
+                await allocateLedgerPayment(tx, {
+                    customerId: effectiveBillingId,
+                    branchId: Number(branchId),
+                    amount: excessPayment,
+                    receivingId: receiving.id,
+                    allocatedById: Number(session.user.id),
+                    branchAllocations: excessBranchAllocations
+                });
+
+                const account = resolvedMethod === "BANK"
+                    ? (await getOrCreateBankAccount(tx, resolvedBankId)).acc
+                    : await getOrCreateCashAccount(tx);
+
+                await tx.ledgerentry.create({
+                    data: {
+                        customerId: account.id,
+                        type: "DEBIT",
+                        amount: excessPayment,
+                        description,
+                        receivingId: receiving.id,
+                        branchId,
+                        entryDate: payEntryDate
+                    }
+                });
+
+                await tx.customer.update({
+                    where: { id: account.id },
+                    data: { balance: { increment: excessPayment } }
+                });
+
+                if (resolvedMethod === "BANK") {
+                    await tx.bank.update({
+                        where: { id: resolvedBankId },
+                        data: { balance: { increment: excessPayment } }
+                    });
                 }
             }
 
+            if (isStaffSubmission &&
+                (submittedBookingPay > 0 || requiresDeliveryVerification)) {
+                return { success: true, pending: true, message: 'Submitted for cashier verification', bookings: updatedBookings };
+            }
             return updatedBookings.length === 1 ? updatedBookings[0] : { success: true, count: updatedBookings.length, bookings: updatedBookings };
         }, {
             maxWait: 10000,
-            timeout: 30000
+            timeout: 30000, isolationLevel: "Serializable"
         });
 
         return NextResponse.json(result);
     } catch (error) {
+        const warningResponse = drWarningResponse(error);
+        if (warningResponse) return warningResponse;
+
         console.error("Error processing booking payment:", error);
         return NextResponse.json(
             { error: error.message || "Failed to process payment" },

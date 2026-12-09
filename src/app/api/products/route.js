@@ -134,6 +134,9 @@ export async function POST(req) {
                                     type: "IN",
                                     quantity: item.quantity,
                                     unitCost: costPrice ? parseFloat(costPrice) : null,
+                                    movementReason: "INITIAL_STOCK",
+                                    previousQuantity: 0,
+                                    remainingQuantity: item.quantity,
                                     notes: "Initial branch store stock",
                                     userId: session?.user?.id ? parseInt(session.user.id) : null
                                 }
@@ -196,6 +199,64 @@ export async function PUT(req) {
         const prodId = parseInt(id);
 
         const updatedProduct = await prisma.$transaction(async (tx) => {
+            // Lock product before reading or changing stock.
+            await tx.$queryRaw`SELECT id FROM product WHERE id = ${prodId} FOR UPDATE`;
+
+            const originalProduct = await tx.product.findUniqueOrThrow({
+                where: { id: prodId },
+                select: { quantity: true }
+            });
+
+            let branchStockChange = originalProduct.quantity.minus(originalProduct.quantity);
+
+            const recordStockAdjustment = async (targetBranchId, newQuantity) => {
+                const previous = await tx.branch_product_stock.findUnique({
+                    where: {
+                        branchId_productId: {
+                            branchId: targetBranchId,
+                            productId: prodId
+                        }
+                    }
+                });
+
+                const updated = await tx.branch_product_stock.upsert({
+                    where: {
+                        branchId_productId: {
+                            branchId: targetBranchId,
+                            productId: prodId
+                        }
+                    },
+                    create: {
+                        branchId: targetBranchId,
+                        productId: prodId,
+                        quantity: newQuantity
+                    },
+                    update: {
+                        quantity: newQuantity
+                    }
+                });
+
+                const before = previous?.quantity ?? updated.quantity.minus(updated.quantity);
+                const difference = updated.quantity.minus(before);
+                branchStockChange = branchStockChange.plus(difference);
+
+                if (!difference.isZero()) {
+                    await tx.stockmovement.create({
+                        data: {
+                            productId: prodId,
+                            branchId: targetBranchId,
+                            type: difference.isPositive() ? "IN" : "OUT",
+                            quantity: difference.abs(),
+                            previousQuantity: before,
+                            remainingQuantity: updated.quantity,
+                            movementReason: "MANUAL_ADJUSTMENT",
+                            notes: "Manual branch stock adjustment",
+                            userId: session?.user?.id ? parseInt(session.user.id) : null
+                        }
+                    });
+                }
+            };
+
             // Process branch-wise stock updates if provided
             if (branchStocks && typeof branchStocks === "object") {
                 let entries = [];
@@ -213,43 +274,13 @@ export async function PUT(req) {
 
                 for (const item of entries) {
                     if (item.branchId) {
-                        await tx.branch_product_stock.upsert({
-                            where: {
-                                branchId_productId: {
-                                    branchId: item.branchId,
-                                    productId: prodId
-                                }
-                            },
-                            create: {
-                                branchId: item.branchId,
-                                productId: prodId,
-                                quantity: item.quantity
-                            },
-                            update: {
-                                quantity: item.quantity
-                            }
-                        });
+                        await recordStockAdjustment(item.branchId, item.quantity);
                     }
                 }
             } else if (quantity !== undefined && branchId) {
                 const bId = parseInt(branchId);
                 const qty = parseFloat(quantity) || 0;
-                await tx.branch_product_stock.upsert({
-                    where: {
-                        branchId_productId: {
-                            branchId: bId,
-                            productId: prodId
-                        }
-                    },
-                    create: {
-                        branchId: bId,
-                        productId: prodId,
-                        quantity: qty
-                    },
-                    update: {
-                        quantity: qty
-                    }
-                });
+                await recordStockAdjustment(bId, qty);
             }
 
             // Recalculate total stock from all branch stores
@@ -262,7 +293,7 @@ export async function PUT(req) {
                 0
             );
 
-            return tx.product.update({
+            const savedProduct = await tx.product.update({
                 where: { id: prodId },
                 data: {
                     sku,
@@ -282,6 +313,27 @@ export async function PUT(req) {
                     }
                 }
             });
+            // Record global changes not explained by branch adjustments.
+            const expectedGlobal = originalProduct.quantity.plus(branchStockChange);
+            const globalDifference = savedProduct.quantity.minus(expectedGlobal);
+
+            if (!globalDifference.isZero()) {
+                await tx.stockmovement.create({
+                    data: {
+                        productId: prodId,
+                        branchId: null,
+                        type: globalDifference.isPositive() ? "IN" : "OUT",
+                        quantity: globalDifference.abs(),
+                        previousQuantity: expectedGlobal,
+                        remainingQuantity: savedProduct.quantity,
+                        movementReason: "GLOBAL_ADJUSTMENT",
+                        notes: "Global stock adjustment after product update",
+                        userId: session?.user?.id ? parseInt(session.user.id) : null
+                    }
+                });
+            }
+
+            return savedProduct;
         });
 
         return NextResponse.json(updatedProduct);

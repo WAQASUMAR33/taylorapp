@@ -108,6 +108,9 @@ export async function POST(req) {
         }
 
         const result = await prisma.$transaction(async (tx) => {
+            // Lock product before reading stock balances.
+            await tx.$queryRaw`SELECT id FROM product WHERE id = ${pId} FOR UPDATE`;
+
             // 1. Fetch product with existing branchStocks
             const product = await tx.product.findUnique({
                 where: { id: pId },
@@ -156,7 +159,7 @@ export async function POST(req) {
             const newToQty = currentToQty + transferQty;
 
             // 5. Update / Upsert source branch stock
-            await tx.branch_product_stock.upsert({
+            const updatedFromStock = await tx.branch_product_stock.upsert({
                 where: {
                     branchId_productId: {
                         branchId: fromId,
@@ -174,7 +177,7 @@ export async function POST(req) {
             });
 
             // 6. Update / Upsert destination branch stock
-            await tx.branch_product_stock.upsert({
+            const updatedToStock = await tx.branch_product_stock.upsert({
                 where: {
                     branchId_productId: {
                         branchId: toId,
@@ -222,13 +225,29 @@ export async function POST(req) {
             const unitCost = product.costPrice ? parseFloat(product.costPrice) : null;
             const userId = session?.user?.id ? parseInt(session.user.id) : null;
 
+            // Create linked transfer record
+            const stockTransfer = await tx.stock_transfer.create({
+                data: {
+                    productId: pId,
+                    fromBranchId: fromId,
+                    toBranchId: toId,
+                    quantity: transferQty,
+                    notes: notes ? notes.trim() : null,
+                    userId
+                }
+            });
+
             // OUT from source
             await tx.stockmovement.create({
                 data: {
                     productId: pId,
                     branchId: fromId,
                     type: "OUT",
-                    quantity: transferQty,
+                    quantity: stockTransfer.quantity,
+                    stockTransferId: stockTransfer.id,
+                    movementReason: "TRANSFER_OUT",
+                    previousQuantity: currentFromQty,
+                    remainingQuantity: updatedFromStock.quantity,
                     unitCost,
                     notes: `Transfer OUT to ${toBranch.name}${notes ? ` (${notes})` : ""}`,
                     userId
@@ -241,21 +260,13 @@ export async function POST(req) {
                     productId: pId,
                     branchId: toId,
                     type: "IN",
-                    quantity: transferQty,
+                    quantity: stockTransfer.quantity,
+                    stockTransferId: stockTransfer.id,
+                    movementReason: "TRANSFER_IN",
+                    previousQuantity: currentToQty,
+                    remainingQuantity: updatedToStock.quantity,
                     unitCost,
                     notes: `Transfer IN from ${fromBranch.name}${notes ? ` (${notes})` : ""}`,
-                    userId
-                }
-            });
-
-            // 9. Record in dedicated stock_transfer table
-            await tx.stock_transfer.create({
-                data: {
-                    productId: pId,
-                    fromBranchId: fromId,
-                    toBranchId: toId,
-                    quantity: transferQty,
-                    notes: notes ? notes.trim() : null,
                     userId
                 }
             });

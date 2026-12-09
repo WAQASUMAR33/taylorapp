@@ -9,23 +9,23 @@ datasource db {
 }
 
 model user {
-  id           Int       @id @default(autoincrement())
-  fullName     String
-  username     String    @unique(map: "User_username_key")
-  email        String?   @unique(map: "User_email_key")
-  phone        String?
-  role         user_role @default(STAFF)
-  passwordHash String
-  isActive     Boolean   @default(true)
-  permissions  Json?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
-  branchId     Int?
-  branch       branch?   @relation(fields: [branchId], references: [id])
-  expenses              expense[]
-  stitchingExpenses     stitchingExpense[]
-  stockTransfers        stock_transfer[]
-  materialTransfers     material_transfer[]
+  id                Int                 @id @default(autoincrement())
+  fullName          String
+  username          String              @unique(map: "User_username_key")
+  email             String?             @unique(map: "User_email_key")
+  phone             String?
+  role              user_role           @default(STAFF)
+  passwordHash      String
+  isActive          Boolean             @default(true)
+  permissions       Json?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  branchId          Int?
+  branch            branch?             @relation(fields: [branchId], references: [id])
+  expenses          expense[]
+  stitchingExpenses stitchingExpense[]
+  stockTransfers    stock_transfer[]
+  materialTransfers material_transfer[]
 
   @@index([branchId], map: "user_branchId_fkey")
   @@map("user")
@@ -47,7 +47,6 @@ model expense {
   @@index([branchId], map: "expense_branchId_fkey")
   @@index([addedBy], map: "expense_addedBy_fkey")
 }
-
 
 model accountCategory {
   id        Int        @id @default(autoincrement())
@@ -110,15 +109,15 @@ model bank {
 }
 
 model employee {
-  id              Int       @id @default(autoincrement())
+  id              Int      @id @default(autoincrement())
   name            String
   role            String
   phone           String?
   address         String?
-  salary          Decimal   @db.Decimal(10, 2)
-  isActive        Boolean   @default(true)
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
+  salary          Decimal  @db.Decimal(10, 2)
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
   fatherName      String?
   stitchingOrders order[]
 }
@@ -170,23 +169,23 @@ model category {
 }
 
 model product {
-  id            Int             @id @default(autoincrement())
-  sku           String          @unique(map: "Product_sku_key")
-  name          String
-  description   String?
-  categoryId    Int?
-  quantity      Decimal         @default(0.00) @db.Decimal(10, 2)
-  costPrice     Decimal?        @db.Decimal(10, 2)
-  unitPrice     Decimal?        @db.Decimal(10, 2)
-  createdAt     DateTime        @default(now())
-  updatedAt     DateTime        @updatedAt
-  cuttingCost   Decimal?        @db.Decimal(10, 2)
-  materialCost  Decimal?        @db.Decimal(10, 2)
-  stitchingCost Decimal?        @db.Decimal(10, 2)
-  bookingItems  booking_item[]
-  billItems     bill_item[]
-  category      category?       @relation(fields: [categoryId], references: [id])
-  purchaseItems purchase_item[]
+  id              Int                    @id @default(autoincrement())
+  sku             String                 @unique(map: "Product_sku_key")
+  name            String
+  description     String?
+  categoryId      Int?
+  quantity        Decimal                @default(0.00) @db.Decimal(10, 2)
+  costPrice       Decimal?               @db.Decimal(10, 2)
+  unitPrice       Decimal?               @db.Decimal(10, 2)
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+  cuttingCost     Decimal?               @db.Decimal(10, 2)
+  materialCost    Decimal?               @db.Decimal(10, 2)
+  stitchingCost   Decimal?               @db.Decimal(10, 2)
+  bookingItems    booking_item[]
+  billItems       bill_item[]
+  category        category?              @relation(fields: [categoryId], references: [id])
+  purchaseItems   purchase_item[]
   saleReturnItems sale_return_item[]
   branchStocks    branch_product_stock[]
   stockTransfers  stock_transfer[]
@@ -297,16 +296,18 @@ model bill_item {
 }
 
 model ledgerentry {
-  id          Int              @id @default(autoincrement())
-  customerId  Int
-  type        ledgerentry_type
-  amount      Decimal          @db.Decimal(10, 2)
-  description String?
-  entryDate   DateTime         @default(now())
+  id           Int              @id @default(autoincrement())
+  customerId   Int
+  type         ledgerentry_type
+  amount       Decimal          @db.Decimal(10, 2)
+  description  String?
+  entryDate    DateTime         @default(now())
   purchaseId   Int?
   bookingId    Int?
   saleReturnId Int?
   receivingId  Int?
+  receivingVoidId Int?
+  voidEntryType String? @db.VarChar(30)
   branchId     Int?
   createdAt    DateTime         @default(now())
   updatedAt    DateTime         @updatedAt
@@ -322,6 +323,7 @@ model ledgerentry {
   @@index([bookingId], map: "ledgerentry_bookingId_fkey")
   @@index([saleReturnId], map: "ledgerentry_saleReturnId_fkey")
   @@index([receivingId], map: "ledgerentry_receivingId_fkey")
+  @@index([receivingVoidId], map: "ledgerentry_void_idx")
   @@index([branchId], map: "ledgerentry_branchId_fkey")
 }
 
@@ -338,16 +340,30 @@ model stockmovement {
   createdAt DateTime           @default(now())
   updatedAt DateTime           @updatedAt
 
-  branch    branch?            @relation(fields: [branchId], references: [id])
+
+  customerId       Int?
+  bookingId        Int?
+  saleReturnId     Int?
+  stockTransferId  Int?
+  movementReason   String?  @db.VarChar(40)
+  previousQuantity Decimal? @db.Decimal(10, 2)
+  remainingQuantity Decimal? @db.Decimal(10, 2)
+
+  branch branch? @relation(fields: [branchId], references: [id])
 
   @@index([productId], map: "StockMovement_productId_fkey")
   @@index([userId], map: "StockMovement_userId_fkey")
   @@index([branchId], map: "StockMovement_branchId_fkey")
+
+  @@index([productId, movedAt, id], map: "stockmovement_product_history_idx")
+  @@index([productId, branchId, movedAt, id], map: "stockmovement_branch_history_idx")
 }
 
 model booking {
-  id              Int            @id @default(autoincrement())
-  bookingNumber   String         @unique
+  stockApplied Boolean @default(true)
+  createdById Int?
+  id                Int            @id @default(autoincrement())
+  bookingNumber     String         @unique
   customerId        Int?
   billingCustomerId Int?
   bookingType       booking_type
@@ -360,6 +376,7 @@ model booking {
   status            booking_status @default(PENDING)
   totalAmount       Decimal        @db.Decimal(10, 2)
   advanceAmount     Decimal        @default(0.00) @db.Decimal(10, 2)
+  transferredAmount Decimal @default(0) @db.Decimal(10, 2)
   remainingAmount   Decimal        @db.Decimal(10, 2)
   notes             String?
   billStatus        String?        @default("Partial Pending")
@@ -368,17 +385,17 @@ model booking {
   confirmedAt       DateTime?
   confirmedById     Int?
 
-  createdAt         DateTime       @default(now())
-  updatedAt         DateTime       @updatedAt
-  customer          customer?      @relation(fields: [customerId], references: [id])
-  billingCustomer   customer?      @relation("BookingBillingCustomer", fields: [billingCustomerId], references: [id])
-  cutter            customer?      @relation("BookingCutter", fields: [cutterId], references: [id])
-  tailor            customer?      @relation("BookingTailor", fields: [tailorId], references: [id])
-  branch            branch?        @relation(fields: [branchId], references: [id])
-  items             booking_item[]
-  staff             booking_staff[]
-  ledgerEntries     ledgerentry[]
-  receivings        receiving[]
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  customer        customer?       @relation(fields: [customerId], references: [id])
+  billingCustomer customer?       @relation("BookingBillingCustomer", fields: [billingCustomerId], references: [id])
+  cutter          customer?       @relation("BookingCutter", fields: [cutterId], references: [id])
+  tailor          customer?       @relation("BookingTailor", fields: [tailorId], references: [id])
+  branch          branch?         @relation(fields: [branchId], references: [id])
+  items           booking_item[]
+  staff           booking_staff[]
+  ledgerEntries   ledgerentry[]
+  receivings      receiving[]
 
   @@index([customerId], map: "Booking_customerId_fkey")
   @@index([billingCustomerId], map: "Booking_billingCustomerId_fkey")
@@ -388,11 +405,11 @@ model booking {
 }
 
 model booking_staff {
-  id         Int      @id @default(autoincrement())
+  id         Int       @id @default(autoincrement())
   bookingId  Int
   customerId Int?
-  role       String   // "TAILOR" | "CUTTER"
-  booking    booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  role       String // "TAILOR" | "CUTTER"
+  booking    booking   @relation(fields: [bookingId], references: [id], onDelete: Cascade)
   customer   customer? @relation(fields: [customerId], references: [id])
 
   @@index([bookingId])
@@ -414,7 +431,7 @@ model booking_item {
   stitchingCost Decimal? @db.Decimal(10, 2)
 
   // Stitching Details
-  stitchingType    String?        @default("SUIT")
+  stitchingType    String?  @default("SUIT")
   cuffType         String?
   pohnchaType      String?
   gheraType        String?
@@ -422,12 +439,12 @@ model booking_item {
   galaSize         String?
   pocketType       String?
   shalwarType      String?
-  hasShalwarPocket Boolean?       @default(false)
-  hasFrontPockets  Boolean?       @default(false)
+  hasShalwarPocket Boolean? @default(false)
+  hasFrontPockets  Boolean? @default(false)
 
   // Per-item status & note
-  itemStatus       String?        @default("PENDING")
-  itemNote         String?        @db.Text
+  itemStatus String? @default("PENDING")
+  itemNote   String? @db.Text
 
   // Per-item measurements
   qameez_lambai  String?
@@ -455,12 +472,15 @@ model booking_item {
   side_pocket    String?
   shalwar_pocket String?
 
-  booking          booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  product          product? @relation(fields: [productId], references: [id])
-  selectedOptions  booking_item_stitching_option[]
+  booking         booking                         @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  product         product?                        @relation(fields: [productId], references: [id])
+  selectedOptions booking_item_stitching_option[]
 
   @@index([bookingId], map: "BookingItem_bookingId_fkey")
   @@index([productId], map: "BookingItem_productId_fkey")
+
+  returnedQuantity Decimal @default(0) @db.Decimal(10, 2)
+
 }
 
 model stitching_option {
@@ -488,12 +508,12 @@ model booking_item_stitching_option {
 }
 
 model material {
-  id               Int                @id @default(autoincrement())
+  id               Int                     @id @default(autoincrement())
   title            String
-  quantity         Decimal            @default(0.00) @db.Decimal(10, 2)
-  price            Decimal            @default(0.00) @db.Decimal(10, 2)
-  createdAt        DateTime           @default(now())
-  updatedAt        DateTime           @updatedAt
+  quantity         Decimal                 @default(0.00) @db.Decimal(10, 2)
+  price            Decimal                 @default(0.00) @db.Decimal(10, 2)
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @updatedAt
   materialmovement materialmovement[]
   branchStocks     branch_material_stock[]
   transfers        material_transfer[]
@@ -524,18 +544,18 @@ model stitchingExpenseTitle {
 }
 
 model stitchingExpense {
-  id          Int                    @id @default(autoincrement())
+  id          Int                   @id @default(autoincrement())
   titleId     Int
   date        DateTime
-  amount      Decimal                @db.Decimal(10, 2)
-  description String?                @db.Text
+  amount      Decimal               @db.Decimal(10, 2)
+  description String?               @db.Text
   branchId    Int?
   addedBy     Int?
-  createdAt   DateTime               @default(now())
-  updatedAt   DateTime               @updatedAt
-  title       stitchingExpenseTitle   @relation(fields: [titleId], references: [id])
-  addedByUser user?                  @relation(fields: [addedBy], references: [id])
-  branch      branch?                @relation(fields: [branchId], references: [id])
+  createdAt   DateTime              @default(now())
+  updatedAt   DateTime              @updatedAt
+  title       stitchingExpenseTitle @relation(fields: [titleId], references: [id])
+  addedByUser user?                 @relation(fields: [addedBy], references: [id])
+  branch      branch?               @relation(fields: [branchId], references: [id])
 
   @@index([titleId], map: "stitchingexpense_titleId_fkey")
   @@index([addedBy], map: "stitchingexpense_addedBy_fkey")
@@ -623,79 +643,106 @@ model sale_return {
   @@index([bankId], map: "salereturn_bankId_fkey")
   @@index([branchId], map: "salereturn_branchId_fkey")
   @@map("salereturn")
+
+  bookingId        Int?
+  cashRefundAmount Decimal? @db.Decimal(10, 2)
+  createdById      Int?
+
+  @@index([bookingId], map: "salereturn_booking_idx")
+
+  requestId String? @unique @db.VarChar(64)
+
 }
 
 model sale_return_item {
   id           Int         @id @default(autoincrement())
   saleReturnId Int
-  productId    Int
+  productId    Int?
   quantity     Decimal     @db.Decimal(10, 2)
   unitPrice    Decimal     @db.Decimal(10, 2)
   totalPrice   Decimal     @db.Decimal(10, 2)
-  product      product     @relation(fields: [productId], references: [id])
+  product      product?    @relation(fields: [productId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   saleReturn   sale_return @relation(fields: [saleReturnId], references: [id], onDelete: Cascade)
 
   @@index([productId], map: "salereturn_item_productId_fkey")
   @@index([saleReturnId], map: "salereturn_item_saleReturnId_fkey")
   @@map("salereturnitem")
+
+  bookingItemId Int?
+  costPrice     Decimal? @db.Decimal(10, 2)
+
+  @@index([bookingItemId], map: "salereturnitem_booking_item_idx")
+
+  measurementSnapshot Json?
+
 }
 
 model receiving {
-  id            Int           @id @default(autoincrement())
-  receiptNo     String?       @unique(map: "receiving_receiptNo_key")
+  id            Int      @id @default(autoincrement())
+  receiptNo     String?  @unique(map: "receiving_receiptNo_key")
   customerId    Int
   bookingId     Int?
-  amount        Decimal       @db.Decimal(10, 2)
-  paymentMode   String        @default("CASH") // "CASH", "BANK"
+  amount        Decimal  @db.Decimal(10, 2)
+  paymentMode   String   @default("CASH") // "CASH", "BANK"
   bankId        Int?
-  source        String        @default("Advance") // "Advance", "Receiving", "Ledger"
+  source        String   @default("Advance") // "Advance", "Receiving", "Ledger"
   branchId      Int?
-  receivingDate DateTime      @default(now())
-  description   String?       @db.Text
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
+  receivingDate DateTime @default(now())
+  description   String?  @db.Text
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
   customer      customer      @relation(fields: [customerId], references: [id])
   booking       booking?      @relation(fields: [bookingId], references: [id])
   bank          bank?         @relation(fields: [bankId], references: [id])
   branch        branch?       @relation(fields: [branchId], references: [id])
   ledgerEntries ledgerentry[]
+  voidRecord    receivingvoid?
+
+  voidedAt      DateTime?
+  @@index([voidedAt], map: "receiving_voided_idx")
 
   @@index([customerId], map: "receiving_customerId_fkey")
   @@index([bookingId], map: "receiving_bookingId_fkey")
   @@index([bankId], map: "receiving_bankId_fkey")
   @@index([branchId], map: "receiving_branchId_fkey")
   @@map("receiving")
+
+  classificationVersion       Int?
+  productReceivingAmount      Decimal? @db.Decimal(10, 2)
+  stitchingReceivingAmount    Decimal? @db.Decimal(10, 2)
+  unclassifiedReceivingAmount Decimal? @db.Decimal(10, 2)
+
 }
 
 model branch {
-  id          Int           @id @default(autoincrement())
-  name        String        @unique
-  code        String?       @unique
-  phone       String?
-  address     String?       @db.Text
-  slogan      String?
-  logo        String?       @db.Text
-  notes       String?       @db.Text
-  isActive    Boolean       @default(true)
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
+  id        Int      @id @default(autoincrement())
+  name      String   @unique
+  code      String?  @unique
+  phone     String?
+  address   String?  @db.Text
+  slogan    String?
+  logo      String?  @db.Text
+  notes     String?  @db.Text
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  users         user[]
-  customers     customer[]
-  bookings      booking[]
-  ledgerEntries ledgerentry[]
-  receivings        receiving[]
-  productStocks     branch_product_stock[]
-  stockMovements    stockmovement[]
-  expenses          expense[]
-  stitchingExpenses stitchingExpense[]
-  transfersFrom     stock_transfer[]       @relation("TransfersFrom")
-  transfersTo       stock_transfer[]       @relation("TransfersTo")
-  saleReturns       sale_return[]
-  materialStocks    branch_material_stock[]
-  materialTransfersFrom material_transfer[] @relation("MaterialTransfersFrom")
-  materialTransfersTo   material_transfer[] @relation("MaterialTransfersTo")
+  users                 user[]
+  customers             customer[]
+  bookings              booking[]
+  ledgerEntries         ledgerentry[]
+  receivings            receiving[]
+  productStocks         branch_product_stock[]
+  stockMovements        stockmovement[]
+  expenses              expense[]
+  stitchingExpenses     stitchingExpense[]
+  transfersFrom         stock_transfer[]        @relation("TransfersFrom")
+  transfersTo           stock_transfer[]        @relation("TransfersTo")
+  saleReturns           sale_return[]
+  materialStocks        branch_material_stock[]
+  materialTransfersFrom material_transfer[]     @relation("MaterialTransfersFrom")
+  materialTransfersTo   material_transfer[]     @relation("MaterialTransfersTo")
 
   @@map("branch")
 }
@@ -708,8 +755,8 @@ model branch_product_stock {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  branch    branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
-  product   product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  branch  branch  @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  product product @relation(fields: [productId], references: [id], onDelete: Cascade)
 
   @@unique([branchId, productId], map: "branch_product_stock_branchId_productId_key")
   @@index([branchId], map: "branch_product_stock_branchId_fkey")
@@ -778,3 +825,253 @@ model material_transfer {
   @@map("material_transfer")
 }
 
+model pendingpayment {
+  id             Int       @id @default(autoincrement())
+  customerId     Int
+  bookingId      Int?
+  amount         Decimal   @db.Decimal(10, 2)
+  approvedAmount Decimal?  @db.Decimal(10, 2)
+  paymentMethod  String    @default("CASH")
+  bankId         Int?
+  source         String
+  status         String    @default("PENDING")
+  description    String?   @db.Text
+  payload        Json?
+  branchId       Int?
+  submittedById  Int
+  approvedById   Int?
+  submittedAt    DateTime  @default(now())
+  approvedAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([status, branchId])
+  @@index([customerId])
+  @@index([bookingId])
+  @@index([submittedById])
+  @@index([approvedById])
+  @@map("pendingpayment")
+}
+
+
+model branchapprovalpin {
+  branchId       Int       @id
+  pinHash        String    @db.VarChar(255)
+  pinVersion     Int       @default(1)
+  updatedById    Int
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+}
+
+
+model ledgerpaymentallocation {
+  id              Int      @id @default(autoincrement())
+  receivingId     Int
+  bookingId       Int
+  bookingNumber   String
+  customerId      Int
+  branchId        Int
+  amount          Decimal  @db.Decimal(10, 2)
+  balanceBefore   Decimal  @db.Decimal(10, 2)
+  balanceAfter    Decimal  @db.Decimal(10, 2)
+  allocatedById   Int
+  pendingPaymentId Int?
+  createdAt       DateTime @default(now())
+
+  @@unique([receivingId, bookingId])
+  @@index([customerId])
+  @@index([bookingId])
+  @@index([branchId])
+  @@map("ledgerpaymentallocation")
+
+  productAmount      Decimal? @db.Decimal(10, 2)
+  stitchingAmount    Decimal? @db.Decimal(10, 2)
+  unclassifiedAmount Decimal? @db.Decimal(10, 2)
+
+}
+
+
+model customerbranchbalance {
+  id             Int      @id @default(autoincrement())
+  customerId     Int
+  branchId       Int
+  openingBalance Decimal  @default(0) @db.Decimal(10, 2)
+  openingBalanceKnown Boolean @default(false)
+  balance        Decimal  @default(0) @db.Decimal(14, 2)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([customerId, branchId], map: "customer_branch_unique")
+  @@index([branchId], map: "customer_branch_lookup")
+}
+
+model customerbalancelegacy {
+  customerId        Int      @id
+  originalBalance   Decimal  @db.Decimal(10, 2)
+  unassignedBalance Decimal  @default(0) @db.Decimal(14, 2)
+  ledgerDifference  Decimal  @default(0) @db.Decimal(14, 2)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+}
+
+model branchpaymentallocation {
+  id                Int      @id @default(autoincrement())
+  receivingId       Int
+  customerId        Int
+  receivingBranchId Int
+  owningBranchId    Int
+  amount            Decimal  @db.Decimal(10, 2)
+  createdById       Int
+  createdAt         DateTime @default(now())
+
+  @@unique([receivingId, owningBranchId], map: "receipt_branch_unique")
+  @@index([receivingBranchId], map: "receiving_branch_lookup")
+  @@index([owningBranchId], map: "owning_branch_lookup")
+  @@index([customerId], map: "customer_lookup")
+}
+
+model interbranchsettlement {
+  id            Int      @id @default(autoincrement())
+  fromBranchId  Int
+  toBranchId    Int
+  amount        Decimal  @db.Decimal(14, 2)
+  paymentMethod String   @db.VarChar(20)
+  remarks       String?  @db.Text
+  referenceNo   String?  @db.VarChar(191)
+  createdById   Int
+  settledAt     DateTime @default(now())
+  createdAt     DateTime @default(now())
+
+  requestId      String?   @unique(map: "settlement_request_unique") @db.VarChar(64)
+  reversedAt     DateTime?
+  reversedById   Int?
+  reversalReason String?   @db.Text
+
+  @@index([fromBranchId, toBranchId], map: "settlement_branches")
+  @@index([settledAt], map: "settlement_date")
+}
+
+
+model customeropeningbalancehistory {
+  id                     Int      @id @default(autoincrement())
+  customerId             Int
+  branchId               Int
+  previousOpeningBalance Decimal? @db.Decimal(10, 2)
+  newOpeningBalance      Decimal  @db.Decimal(10, 2)
+  adjustmentAmount       Decimal  @db.Decimal(14, 2)
+  ledgerEntryId          Int?
+  reason                 String   @db.Text
+  changedById            Int
+  createdAt              DateTime @default(now())
+
+  @@index([customerId], map: "opening_customer_lookup")
+  @@index([branchId], map: "opening_branch_lookup")
+  @@index([createdAt], map: "opening_date_lookup")
+}
+
+
+model bookingdenial {
+  id              Int      @id @default(autoincrement())
+  bookingId       Int      @unique
+  bookingNumber   String   @unique
+  branchId        Int?
+  customerId      Int?
+  customerName    String?
+  submittedById   Int?
+  deniedById      Int
+  totalAmount     Decimal  @db.Decimal(10, 2)
+  advanceAmount   Decimal  @db.Decimal(10, 2)
+  denialReason    String   @db.Text
+  submittedAt     DateTime
+  deniedAt        DateTime @default(now())
+
+  @@index([branchId, deniedAt])
+  @@index([submittedById])
+  @@index([deniedById])
+}
+
+
+model bookingedithistory {
+  id                Int      @id @default(autoincrement())
+  bookingId         Int
+  bookingNumber     String
+  branchId          Int
+  customerId        Int
+  billingCustomerId Int
+  editedById        Int
+  previousTotal     Decimal  @db.Decimal(10, 2)
+  revisedTotal      Decimal  @db.Decimal(10, 2)
+  adjustment        Decimal  @db.Decimal(10, 2)
+  previousBalance   Decimal  @db.Decimal(10, 2)
+  revisedBalance    Decimal  @db.Decimal(10, 2)
+  previousDiscount  Decimal  @db.Decimal(10, 2)
+  revisedDiscount   Decimal  @db.Decimal(10, 2)
+  advanceAmount     Decimal  @db.Decimal(10, 2)
+  ledgerEntryId     Int?
+  beforeData        Json
+  afterData         Json
+  createdAt         DateTime @default(now())
+
+  @@index([bookingId, createdAt])
+  @@index([branchId, createdAt])
+  @@index([billingCustomerId])
+  @@index([editedById])
+  @@map("bookingedithistory")
+}
+
+
+model receivingvoid {
+  id                    Int      @id @default(autoincrement())
+  receivingId           Int      @unique
+  customerId            Int
+  branchId              Int?
+  voidType              String   @db.VarChar(30)
+  originalAmount        Decimal  @db.Decimal(10, 2)
+  reason                String   @db.Text
+  voidedById            Int
+  voidedAt              DateTime @default(now())
+  customerBalanceBefore Decimal  @db.Decimal(14, 2)
+  customerBalanceAfter  Decimal  @db.Decimal(14, 2)
+  beforeData            Json
+  afterData             Json
+  receiving             receiving @relation(fields: [receivingId], references: [id], onDelete: Restrict)
+
+  @@index([customerId, voidedAt])
+  @@index([branchId, voidedAt])
+  @@index([voidedById])
+  @@map("receivingvoid")
+}
+
+
+model receivingclassificationhistory {
+  id          Int      @id @default(autoincrement())
+  receivingId Int
+  branchId     Int
+  correctedById Int
+  reason       String   @db.Text
+  beforeData   Json
+  afterData    Json
+  createdAt    DateTime @default(now())
+
+  @@index([receivingId, createdAt], map: "rch_receiving_date_idx")
+  @@index([branchId, createdAt], map: "rch_branch_date_idx")
+  @@index([correctedById], map: "rch_corrected_by_idx")
+  @@map("receivingclassificationhistory")
+}
+
+
+model bookingmeasurementhistory {
+  id            Int      @id @default(autoincrement())
+  bookingId     Int      @unique
+  customerId    Int
+  branchId      Int
+  updatedById   Int
+  measurementId Int
+  beforeData    Json
+  afterData     Json
+  updatedSuits  Decimal  @db.Decimal(10, 2)
+  updatedAt     DateTime @default(now())
+
+  @@index([customerId])
+  @@index([branchId])
+}
