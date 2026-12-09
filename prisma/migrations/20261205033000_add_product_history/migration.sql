@@ -12,3 +12,4 @@ CREATE INDEX `stockmovement_product_history_idx` ON `stockmovement`(`productId`,
 
 -- CreateIndex
 CREATE INDEX `stockmovement_branch_history_idx` ON `stockmovement`(`productId`, `branchId`, `movedAt`, `id`);
+

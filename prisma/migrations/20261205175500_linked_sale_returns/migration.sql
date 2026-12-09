@@ -19,3 +19,4 @@ CREATE INDEX `salereturn_booking_idx` ON `salereturn`(`bookingId`);
 
 -- CreateIndex
 CREATE INDEX `salereturnitem_booking_item_idx` ON `salereturnitem`(`bookingItemId`);
+
