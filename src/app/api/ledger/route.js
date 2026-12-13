@@ -449,6 +449,17 @@ export async function POST(req) {
             );
         }
 
+        const adminTransaction =
+            String(session.user.role || "").trim().toUpperCase() === "ADMIN" ||
+            Boolean(session.user.isAdmin);
+
+        if (adminTransaction && ![1, 2].includes(Number(reqBranchId))) {
+            return NextResponse.json(
+                { error: "Select a receiving branch (GR or GC)" },
+                { status: 400 }
+            );
+        }
+
         const branchId = writeBranchId(session, reqBranchId);
 
         if (!Number.isInteger(branchId) || branchId <= 0) {

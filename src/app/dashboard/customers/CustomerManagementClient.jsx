@@ -909,6 +909,18 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                             : undefined,
                         openingBalanceReason: isAdmin
                             ? formData.openingBalanceReason
+                            : undefined,
+                        currentBalances: isAdmin && isEditing
+                            ? (formData.currentBalances || {})
+                            : undefined,
+                        unidentifiedAdjustment: isAdmin && isEditing
+                            ? formData.unidentifiedAdjustment
+                            : undefined,
+                        unidentifiedReason: isAdmin && isEditing
+                            ? formData.unidentifiedReason
+                            : undefined,
+                        currentBalanceReason: isAdmin && isEditing
+                            ? formData.currentBalanceReason
                             : undefined
                     } : {}),
                     measurementMode,
@@ -922,6 +934,15 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
             }
 
             const savedCustomer = await response.json();
+
+            if (isEditing && (
+                Object.keys(formData.openingBalances || {}).length ||
+                Object.keys(formData.currentBalances || {}).length ||
+                formData.unidentifiedAdjustment !== undefined
+            )) {
+                window.location.reload();
+                return;
+            }
             const updatedCategory = categories.find((c) => c.id === savedCustomer.accountCategoryId);
             const customerWithRelations = {
                 ...savedCustomer,
@@ -1021,6 +1042,11 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
             branchBalances: customer.branchBalances || {},
             openingBalances: {},
             openingBalanceReason: "",
+            currentBalances: {},
+            currentBalanceReason: "",
+            originalUnidentifiedBalance: customer.unidentifiedBalance || "0",
+            unidentifiedAdjustment: undefined,
+            unidentifiedReason: "",
             image: customer.image || null,
         });
         setMeasurementMode(hasMeasNo ? "custom" : "auto");
@@ -3160,14 +3186,14 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                                         <TextField
                                             fullWidth
                                             size="small"
-                                            label="Current Total Balance"
+                                            label="Total Balance"
                                             value={formData.balance}
                                             InputProps={{ readOnly: true }}
                                         />
                                     </Grid>
                                 )}
 
-                                {[{ id: 1, name: "Dinga (GR)" },
+                                {!formData.id && [{ id: 1, name: "Dinga (GR)" },
                                   { id: 2, name: "Kharian (GC)" }].map(branch => {
                                     const existing = formData.branchBalances?.[branch.id];
                                     const known = !formData.id || existing?.openingBalanceKnown === true;
@@ -3177,16 +3203,14 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                                             <TextField
                                                 fullWidth
                                                 size="small"
-                                                label={`${branch.name} Opening Balance`}
-                                                type={known ? "number" : "text"}
-                                                value={known
-                                                    ? (formData.openingBalances?.[branch.id]
-                                                        ?? existing?.openingBalance
-                                                        ?? "0")
-                                                    : "Not verified"}
-                                                disabled={!isAdmin || !known}
+                                                label={`${branch.name} Balance`}
+                                                type="number"
+                                                value={formData.openingBalances?.[branch.id]
+                                                    ?? (known ? existing?.openingBalance ?? "0" : "")}
+                                                disabled={!isAdmin || (formData.id && !existing)}
+                                                placeholder={known ? "0.00" : "Unknown"}
                                                 helperText={!known
-                                                    ? "Historical balance requires verification"
+                                                    ? "First entry establishes historical opening balance without changing current debt"
                                                     : "Positive: outstanding | Negative: advance"}
                                                 inputProps={{ step: "0.01" }}
                                                 onChange={e => {
@@ -3204,6 +3228,91 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                                     );
                                 })}
 
+                                {formData.id && [1, 2].map(branchId => (
+                                    <Grid key={`current-${branchId}`} size={{ xs: 12, md: 4 }}>
+                                        <TextField
+                                            fullWidth
+                                            size="small"
+                                            type="number"
+                                            label={`${branchId === 1 ? "Dinga (GR)" : "Kharian (GC)"} Balance`}
+                                            disabled={!isAdmin || !formData.branchBalances?.[branchId]}
+                                            value={formData.currentBalances?.[branchId]?.value
+                                                ?? formData.branchBalances?.[branchId]?.balance ?? ""}
+                                            inputProps={{ step: "0.01" }}
+                                            onChange={e => setFormData(prev => ({
+                                                ...prev,
+                                                currentBalances: {
+                                                    ...prev.currentBalances,
+                                                    [branchId]: {
+                                                        value: e.target.value,
+                                                        expectedBalance: prev.branchBalances[branchId].balance
+                                                    }
+                                                }
+                                            }))}
+                                        />
+                                    </Grid>
+                                ))}
+
+                                {formData.id && Number(formData.originalUnidentifiedBalance || 0) !== 0 && (
+                                    <Grid size={{ xs: 12, md: 4 }}>
+                                        <TextField
+                                            fullWidth
+                                            size="small"
+                                            type="number"
+                                            label="Unidentified Balance"
+                                            disabled={!isAdmin ||
+                                                Number(formData.originalUnidentifiedBalance || 0) === 0}
+                                            value={formData.unidentifiedAdjustment?.value
+                                                ?? formData.originalUnidentifiedBalance ?? "0"}
+                                            inputProps={{ step: "0.01" }}
+                                            helperText="Positive: outstanding | Negative: advance"
+                                            onChange={e => setFormData(prev => ({
+                                                ...prev,
+                                                unidentifiedAdjustment: {
+                                                    value: e.target.value,
+                                                    expectedBalance: prev.originalUnidentifiedBalance
+                                                }
+                                            }))}
+                                        />
+                                    </Grid>
+                                )}
+
+                                {formData.id && isAdmin &&
+                                 formData.unidentifiedAdjustment !== undefined && (
+                                    <Grid size={{ xs: 12 }}>
+                                        <TextField
+                                            fullWidth
+                                            required
+                                            size="small"
+                                            label="Reason for Unidentified Balance Adjustment"
+                                            inputProps={{ maxLength: 150 }}
+                                            value={formData.unidentifiedReason || ""}
+                                            onChange={e => setFormData(prev => ({
+                                                ...prev,
+                                                unidentifiedReason: e.target.value
+                                            }))}
+                                        />
+                                    </Grid>
+                                )}
+
+                                {formData.id && isAdmin &&
+                                 Object.keys(formData.currentBalances || {}).length > 0 && (
+                                    <Grid size={{ xs: 12 }}>
+                                        <TextField
+                                            fullWidth
+                                            required
+                                            size="small"
+                                            label="Reason for Balance Adjustment"
+                                            inputProps={{ maxLength: 150 }}
+                                            value={formData.currentBalanceReason || ""}
+                                            onChange={e => setFormData(prev => ({
+                                                ...prev,
+                                                currentBalanceReason: e.target.value
+                                            }))}
+                                        />
+                                    </Grid>
+                                )}
+
                                 {formData.id && isAdmin &&
                                  Object.keys(formData.openingBalances || {}).length > 0 && (
                                     <Grid size={{ xs: 12 }}>
@@ -3212,6 +3321,7 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                                             size="small"
                                             required
                                             label="Reason for Opening Balance Adjustment"
+                                            inputProps={{ maxLength: 150 }}
                                             value={formData.openingBalanceReason || ""}
                                             onChange={e => setFormData(prev => ({
                                                 ...prev,

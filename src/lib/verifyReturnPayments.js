@@ -3,13 +3,16 @@ import { decimalAmount } from "@/lib/saleReturnAccounting.mjs";
 export async function verifyReturnPayments(
     tx, booking, {
         excludeReceivingId = null,
-        classificationOnly = false
+        classificationOnly = false,
+        allowZeroBillingTransferVoid = false
     } = {}
 ) {
     const billingId = booking.billingCustomerId || booking.customerId;
     const branchId = booking.branchId;
 
-    if (!classificationOnly && billingId !== booking.customerId) {
+    if (!classificationOnly &&
+        !allowZeroBillingTransferVoid &&
+        billingId !== booking.customerId) {
         throw new Error(
             "Booking with changed billing account requires accounting review."
         );
@@ -48,6 +51,50 @@ export async function verifyReturnPayments(
     const receiptMap = new Map(
         allocatedReceipts.map(r => [r.id, r])
     );
+
+    const safeVoidTransfers = new Set();
+
+    if (allowZeroBillingTransferVoid &&
+        billingId !== booking.customerId) {
+
+        const transfers = direct.filter(
+            r => r.source === "TRANSFER"
+        );
+
+        const reversal = transfers.find(
+            r => r.customerId === booking.customerId
+        );
+
+        const target = transfers.find(
+            r => r.customerId === billingId
+        );
+
+        if (transfers.length !== 2 ||
+            !reversal || !target ||
+            transfers.some(r =>
+                !r.amount.eq(0) ||
+                r.voidedAt ||
+                r.branchId !== branchId
+            ) ||
+            direct.some(r =>
+                r.source !== "TRANSFER" &&
+                (r.customerId !== billingId ||
+                 r.id <= Math.max(reversal.id, target.id))
+            ) ||
+            allocations.some(a =>
+                a.customerId !== billingId ||
+                a.receivingId <= Math.max(
+                    reversal.id, target.id
+                )
+            )) {
+            throw new Error(
+                "Billing transfer requires accounting review."
+            );
+        }
+
+        safeVoidTransfers.add(reversal.id);
+        safeVoidTransfers.add(target.id);
+    }
 
     const verifiedTransfers = new Set();
     const verifiedOldPayments = new Set();
@@ -303,6 +350,11 @@ export async function verifyReturnPayments(
         }
 
         if (receipt.source === "TRANSFER") {
+            if (allowZeroBillingTransferVoid &&
+                safeVoidTransfers.has(receipt.id)) {
+                continue;
+            }
+
             if (classificationOnly &&
                 verifiedTransfers.has(receipt.id)) {
                 continue;

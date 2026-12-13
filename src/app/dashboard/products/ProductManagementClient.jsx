@@ -2222,7 +2222,7 @@ ${Array(Math.max(1, printQty)).fill(sticker).join("\n")}
                                                         </TableCell>
                                                         <TableCell>
                                                             <Chip
-                                                                label="0 UNITS (SOLD OUT)"
+                                                                label={`${item.currentStock} UNITS (${item.currentStock < 0 ? "NEGATIVE STOCK" : "SOLD OUT"})`}
                                                                 size="small"
                                                                 color="error"
                                                                 sx={{ fontWeight: 800, fontSize: "0.68rem" }}

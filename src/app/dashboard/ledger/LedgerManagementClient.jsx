@@ -66,6 +66,11 @@ const ENTRY_TYPES = [
 
 const getBriefDescription = (desc) => {
     if (!desc) return "—";
+
+    // Preserve balance adjustment descriptions and reasons.
+    if (/^(Opening Balance Adjustment|Current Balance Adjustment|Balance Adjustment)/i.test(desc.trim())) {
+        return desc;
+    }
     const bookingMatch = desc.match(/Booking\s+#?([a-zA-Z0-9-]+)/i);
     const bookingRef = bookingMatch ? ` #${bookingMatch[1]}` : "";
     const returnMatch = desc.match(/Return\s+#?([a-zA-Z0-9-]+)/i);
@@ -409,13 +414,23 @@ export default function LedgerManagementClient({
     const handleClose = () => { if (!loading) setShowForm(false); };
 
     const handleSubmit = async () => {
+        if (isAdmin && ![1, 2].includes(Number(selectedBranchId))) {
+            setError("Select GR or GC before creating a transaction.");
+            return;
+        }
+
         setLoading(true);
         setError("");
         try {
             const res = await submitWithDrWarning("/api/ledger", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(formData),
+                body: JSON.stringify({
+                    ...formData,
+                    branchId: isAdmin
+                        ? Number(selectedBranchId)
+                        : Number(session?.user?.branchId)
+                }),
             });
 
             const data = await res.json();

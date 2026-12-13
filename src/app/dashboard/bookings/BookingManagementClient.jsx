@@ -1484,6 +1484,11 @@ export default function BookingManagementClient({ initialBookings, customers, pr
 
     const handleCheckoutSubmit = async () => {
         if (!checkoutBooking || paymentSubmitLock.current) return;
+
+        if (isAdmin && ![1, 2].includes(Number(selectedBranchId))) {
+            setError("Select GR or GC before processing this transaction.");
+            return;
+        }
         paymentSubmitLock.current = true;
         setPaying(true);
         setError("");
@@ -1498,6 +1503,9 @@ export default function BookingManagementClient({ initialBookings, customers, pr
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     bookingId: checkoutBooking.id,
+                    branchId: isAdmin
+                        ? Number(selectedBranchId)
+                        : Number(session?.user?.branchId),
                     itemsToDeliver,
                     discount: parseFloat(checkoutDiscount) || 0,
                     cashReceived: parseFloat(checkoutCashReceived) || 0
@@ -1526,6 +1534,11 @@ export default function BookingManagementClient({ initialBookings, customers, pr
 
     const handlePaySubmit = async () => {
         if (!payBooking || paymentSubmitLock.current) return;
+
+        if (isAdmin && ![1, 2].includes(Number(selectedBranchId))) {
+            setError("Select GR or GC before processing this transaction.");
+            return;
+        }
         paymentSubmitLock.current = true;
         setPaying(true);
         setError("");
@@ -1577,6 +1590,9 @@ export default function BookingManagementClient({ initialBookings, customers, pr
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     bookingId: payBooking.id,
+                    branchId: isAdmin
+                        ? Number(selectedBranchId)
+                        : Number(session?.user?.branchId),
                     bookingIds: selectedBookingIds,
                     bookingAllocations,
                     paymentAmount: amount,
@@ -3226,13 +3242,58 @@ window.onload = function() {
         setProductItems(prev => [...prev, { id: Date.now(), productId: null, productName: "", quantity: 1, unitPrice: 0, discount: 0, totalPrice: 0 }]);
     };
 
+    const availableProductStock = (product) => {
+        if (!product || !formData.branchId) return 0;
+
+        const branchStock = (product.branchStocks || []).find(
+            row => Number(row.branchId) === Number(formData.branchId)
+        );
+
+        const branchQty = Number(branchStock?.quantity ?? 0);
+        if (!Number.isFinite(branchQty)) return 0;
+
+        return Math.max(0, branchQty);
+    };
+
+    const remainingProductStock = (product, excludeIndex = -1) => {
+        if (!product) return 0;
+
+        const used = productItems.reduce((sum, item, index) => {
+            if (index === excludeIndex ||
+                Number(item.productId) !== Number(product.id)) {
+                return sum;
+            }
+
+            return sum + Math.max(0, Number(item.quantity) || 0);
+        }, 0);
+
+        return Math.max(
+            0,
+            Math.round((availableProductStock(product) - used) * 100) / 100
+        );
+    };
+
+    const showStockError = (product, available) => {
+        setScanStatus({
+            type: "error",
+            msg: `Insufficient stock: ${product.name}. Available: ${available}`
+        });
+    };
+
     const addProductToItems = (product) => {
+        const available = remainingProductStock(product);
+
+        if (available < 1) {
+            showStockError(product, available);
+            return;
+        }
+
         setProductItems(prev => {
             const existing = prev.find(i => i.productId === product.id);
             if (existing) {
                 return prev.map(i => {
                     if (i.productId !== product.id) return i;
-                    const qty = i.quantity + 1;
+                    const qty = Number(i.quantity) + 1;
                     return { ...i, quantity: qty, totalPrice: qty * parseFloat(i.unitPrice) };
                 });
             }
@@ -3247,10 +3308,35 @@ window.onload = function() {
         const code = (raw || "").trim();
         if (!code) return;
         const q = code.toLowerCase();
-        const product = (products || []).find(p =>
-            (p.sku || "").toLowerCase() === q ||
-            (p.barcode || "").toLowerCase() === q
+        const normalize = value =>
+            String(value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+
+        const query = normalize(code);
+        const list = products || [];
+
+        // SKU and barcode take priority.
+        let product = list.find(p =>
+            normalize(p.sku) === query ||
+            normalize(p.barcode) === query
         );
+
+        // Search by exact product name.
+        if (!product) {
+            const matches = list.filter(p =>
+                normalize(p.name) === query
+            );
+
+            if (matches.length === 1) {
+                product = matches[0];
+            } else if (matches.length > 1) {
+                setScanCode("");
+                setScanStatus({
+                    type: "error",
+                    msg: "Multiple products found. Please use SKU or Add Product."
+                });
+                return;
+            }
+        }
         setScanCode("");
         if (product) {
             addProductToItems(product);
@@ -3266,6 +3352,16 @@ window.onload = function() {
     };
 
     const handleProductSelect = (index, product) => {
+        if (product) {
+            const available = remainingProductStock(product, index);
+            const requested = Number(productItems[index]?.quantity) || 1;
+
+            if (requested <= 0 || requested > available) {
+                showStockError(product, available);
+                return;
+            }
+        }
+
         setProductItems(prev => {
             const next = [...prev];
             if (!product) {
@@ -3280,6 +3376,26 @@ window.onload = function() {
     };
 
     const handleProductItemChange = (index, field, value) => {
+        if (field === "quantity" && productItems[index]?.productId) {
+            const product = (products || []).find(
+                p => Number(p.id) === Number(productItems[index].productId)
+            );
+
+            if (!product) return;
+
+            const available = remainingProductStock(product, index);
+            const requested = Number(value);
+
+            if (value !== "" &&
+                (!Number.isFinite(requested) ||
+                 requested <= 0 ||
+                 requested > available ||
+                 Math.abs(requested * 100 - Math.round(requested * 100)) > 0.000001)) {
+                showStockError(product, available);
+                return;
+            }
+        }
+
         setProductItems(prev => {
             const next = [...prev];
             next[index] = { ...next[index], [field]: value };
@@ -4751,6 +4867,7 @@ window.onload = function() {
                                     size="small"
                                     options={products || []}
                                     getOptionLabel={(o) => typeof o === 'string' ? o : `${o.name}${o.sku ? ` [${o.sku}]` : ''}`}
+                                    getOptionDisabled={(o) => remainingProductStock(o) < 1}
                                     filterOptions={(options, { inputValue }) => {
                                         const q = (inputValue || '').toLowerCase().trim();
                                         if (!q) return [];
@@ -4779,6 +4896,12 @@ window.onload = function() {
                                                 <Box>
                                                     <Typography variant="body2" fontWeight={600}>{option.name}</Typography>
                                                     {option.sku && <Typography variant="caption" color="text.secondary">SKU: {option.sku}</Typography>}
+                                                    <Typography variant="caption" display="block"
+                                                        color={remainingProductStock(option) > 0 ? "success.main" : "error.main"}>
+                                                        {remainingProductStock(option) > 0
+                                                            ? `Available: ${remainingProductStock(option)}`
+                                                            : "Out of stock"}
+                                                    </Typography>
                                                 </Box>
                                             </li>
                                         );
@@ -4862,7 +4985,8 @@ window.onload = function() {
                                                         ) : (
                                                             <Autocomplete
                                                                 options={products || []}
-                                                                getOptionLabel={(o) => `${o.name}${o.sku ? ` (${o.sku})` : ''}` || ""}
+                                                                getOptionLabel={(o) => `${o.name}${o.sku ? ` (${o.sku})` : ''} — Available: ${remainingProductStock(o, index)}`}
+                                                                getOptionDisabled={(o) => remainingProductStock(o, index) < (Number(item.quantity) || 1)}
                                                                 value={matchedProduct || null}
                                                                 onChange={(_, nv) => handleProductSelect(index, nv)}
                                                                 size="small"
@@ -4881,7 +5005,7 @@ window.onload = function() {
                                                         ) : (
                                                             <TextField type="number" size="small" value={item.quantity}
                                                                 onChange={(e) => handleProductItemChange(index, 'quantity', e.target.value)}
-                                                                inputProps={{ min: 0.01, step: "any", style: { textAlign: 'center', padding: '4px 8px', width: 50 } }}
+                                                                inputProps={{ min: 0.01, step: 0.01, max: matchedProduct ? remainingProductStock(matchedProduct, index) : undefined, style: { textAlign: 'center', padding: '4px 8px', width: 50 } }}
                                                                 sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5, bgcolor: 'white' } }} />
                                                         )}
                                                     </TableCell>

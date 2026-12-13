@@ -502,9 +502,19 @@ export async function POST(req) {
             const effectiveBillingId = primaryBooking.billingCustomerId || primaryBooking.customerId;
             const billingName = primaryBooking.billingCustomer?.name || primaryBooking.customer?.name || "Customer";
             const payEntryDate = new Date();
-            const branchId = Number(session.user.branchId);
+            const branchId = Number(
+                isAdmin ? body.branchId : session.user.branchId
+            );
             if (![1, 2].includes(branchId)) {
-                throw new Error("A valid receiving branch is required");
+                throw new Error("Select a valid receiving branch (GR or GC)");
+            }
+
+            const receivingBranch = await tx.branch.findUnique({
+                where: { id: branchId }
+            });
+
+            if (!receivingBranch || receivingBranch.isActive === false) {
+                throw new Error("Invalid or inactive receiving branch");
             }
 
             const submittedBookingPay = Array.from(allocationMap.values()).reduce((sum, a) => sum + (a.paymentAmount || 0), 0);

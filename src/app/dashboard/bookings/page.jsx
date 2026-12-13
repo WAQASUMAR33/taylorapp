@@ -1,5 +1,6 @@
 import { attachBookingHistorySummary } from "@/lib/bookingHistorySummary";
 import prisma from "@/lib/prisma";
+import { getScopedBranchId } from "@/lib/branchScope";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import BookingManagementClient from "./BookingManagementClient";
@@ -137,11 +138,28 @@ async function getCustomers(branchId = null) {
     }
 }
 
-async function getProducts() {
+async function getProducts(session) {
     try {
+        const scopedBranchId = getScopedBranchId(session);
+
         const products = await prisma.product.findMany({
             orderBy: { name: "asc" },
-            select: { id: true, name: true, sku: true, unitPrice: true, quantity: true }
+            select: {
+                id: true,
+                name: true,
+                sku: true,
+                unitPrice: true,
+                quantity: true,
+                branchStocks: {
+                    ...(scopedBranchId !== null
+                        ? { where: { branchId: scopedBranchId } }
+                        : {}),
+                    select: {
+                        branchId: true,
+                        quantity: true
+                    }
+                }
+            }
         });
         return JSON.parse(JSON.stringify(products));
     } catch (error) {
@@ -234,7 +252,7 @@ export default async function BookingsPage(props) {
     const [bookings, customers, products, employees, stitchingOptions, banks] = await Promise.all([
         getBookings(initialBranchFilter),
         getCustomers(), // Customers are shared across all branches for all user roles
-        getProducts(),
+        getProducts(session),
         getStaffCustomers(),
         getStitchingOptions(),
         getBanks(),

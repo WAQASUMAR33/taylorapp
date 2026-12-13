@@ -330,9 +330,19 @@ export async function POST(req) {
 
             // 5. Update Ledger Bookkeeping
             // Pure receiving: credit only the actual cash received
-            const branchId = Number(session.user.branchId);
+            const branchId = Number(
+                isAdmin ? body.branchId : session.user.branchId
+            );
             if (![1, 2].includes(branchId)) {
-                throw new Error("A valid receiving branch is required");
+                throw new Error("Select a valid receiving branch (GR or GC)");
+            }
+
+            const receivingBranch = await tx.branch.findUnique({
+                where: { id: branchId }
+            });
+
+            if (!receivingBranch || receivingBranch.isActive === false) {
+                throw new Error("Invalid or inactive receiving branch");
             }
 
             for (const payment of [

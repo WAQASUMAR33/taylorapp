@@ -1,3 +1,4 @@
+import { validateBookingStock, deductBookingStock } from "@/lib/bookingStockGuard";
 import { saveDirectReceivingClassification } from "@/lib/saveDirectReceivingClassification";
 import { attachBookingHistorySummary } from "@/lib/bookingHistorySummary";
 import { protectReturnedBooking } from "@/lib/protectReturnedBooking";
@@ -659,6 +660,7 @@ export async function POST(req) {
             const bookingNumber = `${prefix}${seq}`;
 
             validateBookingItemTotals(items, totalAmount);
+            await validateBookingStock(tx, items, resolvedBranchId);
 
             const parsedTotal = parseFloat(totalAmount || 0);
             const parsedAdvance = parseFloat(advanceAmount || 0);
@@ -816,34 +818,9 @@ export async function POST(req) {
                 const quantity = parseFloat(item.quantity);
 
                 // Update total product stock
-                const updatedGlobalStock = await tx.product.update({
-                    where: { id: productId },
-                    data: {
-                        quantity: { decrement: quantity }
-                    }
-                });
-
-                // Update branch-specific stock
-                let stockAfter = updatedGlobalStock.quantity;
-                if (resolvedBranchId) {
-                    const updatedBranchStock = await tx.branch_product_stock.upsert({
-                        where: {
-                            branchId_productId: {
-                                branchId: resolvedBranchId,
-                                productId: productId
-                            }
-                        },
-                        create: {
-                            branchId: resolvedBranchId,
-                            productId: productId,
-                            quantity: -quantity
-                        },
-                        update: {
-                            quantity: { decrement: quantity }
-                        }
-                    });
-                    stockAfter = updatedBranchStock.quantity;
-                }
+                const stockAfter = await deductBookingStock(
+                    tx, productId, resolvedBranchId, quantity
+                );
 
                 // Create stock movement record with branchId
                 await tx.stockmovement.create({
@@ -1852,6 +1829,17 @@ export async function PUT(req) {
 
                         seen.add(itemId);
                     }
+                }
+
+                if (!currentBooking.isConfirmed) {
+                    if (currentBooking.stockApplied) {
+                        throw new Error(
+                            "Legacy booking has stock already applied. Contact administrator before editing items."
+                        );
+                    }
+                    await validateBookingStock(
+                        tx, items, currentBooking.branchId
+                    );
                 }
 
                 for (const priorItem of (currentBooking.stockApplied && !currentBooking.isConfirmed ? priorItems : [])) {

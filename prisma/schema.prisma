@@ -1075,3 +1075,24 @@ model bookingmeasurementhistory {
   @@index([customerId])
   @@index([branchId])
 }
+
+
+model customercurrentbalancehistory {
+  id                    Int      @id @default(autoincrement())
+  customerId            Int
+  branchId              Int
+  previousBalance       Decimal  @db.Decimal(14, 2)
+  newBalance            Decimal  @db.Decimal(14, 2)
+  previousBranchBalance Decimal  @db.Decimal(14, 2)
+  newBranchBalance      Decimal  @db.Decimal(14, 2)
+  adjustmentAmount      Decimal  @db.Decimal(14, 2)
+  ledgerEntryId         Int      @unique
+  reason                String   @db.Text
+  changedById           Int
+  createdAt             DateTime @default(now())
+
+  @@index([customerId])
+  @@index([branchId])
+  @@index([createdAt])
+  @@index([changedById])
+}

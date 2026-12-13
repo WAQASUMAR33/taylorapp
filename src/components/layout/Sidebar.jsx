@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useCallback } from "react";
+import { useState, useMemo, useCallback, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -111,6 +111,78 @@ export default function Sidebar({ collapsed, setCollapsed, drawerWidth, collapse
     const pathname = usePathname();
     const { data: session } = useSession();
     const theme = useTheme();
+    const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
+
+    const approvalRole = String(
+        session?.user?.role || ""
+    ).trim().toUpperCase();
+
+    const approvalUserId = session?.user?.id;
+    const approvalBranchId = session?.user?.branchId;
+
+    useEffect(() => {
+        if (!approvalUserId ||
+            !["ADMIN", "CASHIER"].includes(approvalRole)) {
+            return;
+        }
+
+        let active = true;
+        let controller;
+
+        const refreshCount = async () => {
+            controller?.abort();
+            controller = new AbortController();
+
+            try {
+                const response = await fetch(
+                    "/api/pending-payments/count",
+                    {
+                        cache: "no-store",
+                        signal: controller.signal
+                    }
+                );
+
+                if (response.status === 401 ||
+                    response.status === 403) {
+                    if (active) setPendingApprovalCount(0);
+                    return;
+                }
+
+                if (!response.ok) return;
+
+                const data = await response.json();
+
+                if (active && Number.isInteger(data.count)) {
+                    setPendingApprovalCount(
+                        Math.max(0, data.count)
+                    );
+                }
+            } catch {
+                // Preserve the last count on temporary network errors.
+            }
+        };
+
+        refreshCount();
+
+        const timer = window.setInterval(refreshCount, 15000);
+
+        window.addEventListener(
+            "cashier-approvals-updated", refreshCount
+        );
+
+        window.addEventListener("focus", refreshCount);
+
+        return () => {
+            active = false;
+            controller?.abort();
+            window.clearInterval(timer);
+            window.removeEventListener(
+                "cashier-approvals-updated", refreshCount
+            );
+            window.removeEventListener("focus", refreshCount);
+        };
+    }, [approvalUserId, approvalRole, approvalBranchId, pathname]);
+
 
     // Interactive state: open/closed sections
     const [openSections, setOpenSections] = useState({
@@ -416,7 +488,31 @@ export default function Sidebar({ collapsed, setCollapsed, drawerWidth, collapse
                                                                 alignItems: "center",
                                                             }}
                                                         >
-                                                            <item.icon size={18} strokeWidth={isActive ? 2.4 : 1.9} />
+                                                            <Box sx={{ position: "relative", display: "flex" }}>
+                                                                <item.icon size={18} strokeWidth={isActive ? 2.4 : 1.9} />
+                                                                {collapsed &&
+                                                                    item.moduleKey === "cashier-approvals" &&
+                                                                    pendingApprovalCount > 0 && (
+                                                                    <Box sx={{
+                                                                        position: "absolute",
+                                                                        top: -9,
+                                                                        right: -12,
+                                                                        bgcolor: "#DC2626",
+                                                                        color: "#fff",
+                                                                        borderRadius: "12px",
+                                                                        minWidth: 18,
+                                                                        height: 18,
+                                                                        px: 0.4,
+                                                                        fontSize: 10,
+                                                                        fontWeight: 800,
+                                                                        display: "flex",
+                                                                        alignItems: "center",
+                                                                        justifyContent: "center"
+                                                                    }}>
+                                                                        {pendingApprovalCount > 99 ? "99+" : pendingApprovalCount}
+                                                                    </Box>
+                                                                )}
+                                                            </Box>
                                                         </ListItemIcon>
                                                         {!collapsed && (
                                                             <ListItemText
@@ -427,6 +523,30 @@ export default function Sidebar({ collapsed, setCollapsed, drawerWidth, collapse
                                                                     noWrap: true,
                                                                 }}
                                                             />
+                                                        )}
+                                                        {!collapsed &&
+                                                            item.moduleKey === "cashier-approvals" &&
+                                                            pendingApprovalCount > 0 && (
+                                                            <Box
+                                                                aria-label={`${pendingApprovalCount} pending approvals`}
+                                                                sx={{
+                                                                    bgcolor: "#DC2626",
+                                                                    color: "#FFFFFF",
+                                                                    borderRadius: "20px",
+                                                                    minWidth: 22,
+                                                                    height: 22,
+                                                                    px: 0.7,
+                                                                    ml: 0.5,
+                                                                    flexShrink: 0,
+                                                                    fontSize: 11,
+                                                                    fontWeight: 800,
+                                                                    display: "flex",
+                                                                    alignItems: "center",
+                                                                    justifyContent: "center"
+                                                                }}
+                                                            >
+                                                                {pendingApprovalCount > 99 ? "99+" : pendingApprovalCount}
+                                                            </Box>
                                                         )}
                                                     </ListItemButton>
                                                 </Tooltip>

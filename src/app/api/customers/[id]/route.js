@@ -1,5 +1,7 @@
 import {
-    setCustomerOpeningBalance
+    setCustomerOpeningBalance,
+    setCustomerCurrentBalance,
+    setCustomerUnidentifiedBalance
 } from "@/lib/customerOpeningBalance";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
@@ -303,6 +305,59 @@ export async function PUT(req, { params }) {
                 }
 
                 const openingBalances = body.openingBalances;
+                const currentBalances = body.currentBalances;
+
+                if (body.unidentifiedAdjustment !== undefined) {
+                    if (!isAdmin) {
+                        throw new Error("Only admin can edit unidentified balance");
+                    }
+
+                    if (Object.keys(currentBalances || {}).length ||
+                        Object.keys(openingBalances || {}).length) {
+                        throw new Error("Save unidentified balance separately");
+                    }
+
+                    await setCustomerUnidentifiedBalance(tx, {
+                        customerId: existingCustomer.id,
+                        value: body.unidentifiedAdjustment.value,
+                        expectedBalance: body.unidentifiedAdjustment.expectedBalance,
+                        actorId: Number(session.user.id),
+                        reason: body.unidentifiedReason
+                    });
+                }
+
+                if (currentBalances !== undefined) {
+                    if (!isAdmin) {
+                        throw new Error("Only admin can edit current balances");
+                    }
+
+                    if (!currentBalances ||
+                        typeof currentBalances !== "object" ||
+                        Array.isArray(currentBalances)) {
+                        throw new Error("Invalid current balances");
+                    }
+
+                    if (Object.keys(currentBalances).length &&
+                        Object.keys(openingBalances || {}).length) {
+                        throw new Error("Save opening and current balance changes separately");
+                    }
+
+                    for (const [key, change] of Object.entries(currentBalances)) {
+                        if (!["1", "2"].includes(key) ||
+                            !change || change.expectedBalance == null) {
+                            throw new Error("Invalid current balance adjustment");
+                        }
+
+                        await setCustomerCurrentBalance(tx, {
+                            customerId: existingCustomer.id,
+                            branchId: Number(key),
+                            value: change.value,
+                            expectedBalance: change.expectedBalance,
+                            actorId: Number(session.user.id),
+                            reason: body.currentBalanceReason
+                        });
+                    }
+                }
 
                 if (openingBalances !== undefined) {
                     if (!isAdmin) {

@@ -1,3 +1,4 @@
+import { deductBookingStock } from "@/lib/bookingStockGuard";
 import { saveDirectReceivingClassification } from "@/lib/saveDirectReceivingClassification";
 import { enforceDrWarning, drWarningResponse } from "@/lib/checkDrBalance";
 import { adjustCustomerBranchBalance } from "@/lib/customerBranchAccounting";
@@ -198,31 +199,9 @@ export async function POST(req) {
                         throw new Error("Invalid product quantity");
                     }
 
-                    const updatedGlobalStock = await tx.product.update({
-                        where: { id: item.productId },
-                        data: { quantity: { decrement: quantity } }
-                    });
-
-                    let stockAfter = updatedGlobalStock.quantity;
-                    if (booking.branchId) {
-                        const updatedBranchStock = await tx.branch_product_stock.upsert({
-                            where: {
-                                branchId_productId: {
-                                    branchId: booking.branchId,
-                                    productId: item.productId
-                                }
-                            },
-                            create: {
-                                branchId: booking.branchId,
-                                productId: item.productId,
-                                quantity: -quantity
-                            },
-                            update: {
-                                quantity: { decrement: quantity }
-                            }
-                        });
-                        stockAfter = updatedBranchStock.quantity;
-                    }
+                    const stockAfter = await deductBookingStock(
+                        tx, item.productId, booking.branchId, quantity
+                    );
 
                     await tx.stockmovement.create({
                         data: {

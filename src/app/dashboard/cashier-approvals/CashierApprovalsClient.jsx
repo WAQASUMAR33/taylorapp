@@ -113,6 +113,9 @@ export default function CashierApprovalsClient({
             }
 
             setNotice("Verification denied. Original submission preserved.");
+            window.dispatchEvent(
+                new Event("cashier-approvals-updated")
+            );
             await loadPayments();
         } catch (err) {
             setError(err.message || "Denial failed");
@@ -196,6 +199,9 @@ export default function CashierApprovalsClient({
                 : hasDelivery
                     ? "Payment approved and delivery verified successfully."
                     : "Payment approved successfully.");
+            window.dispatchEvent(
+                new Event("cashier-approvals-updated")
+            );
             await loadPayments();
         } catch (err) {
             setError(err.message || "Approval failed");

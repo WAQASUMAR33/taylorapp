@@ -78,7 +78,6 @@ export async function validateVoidBookings(tx, verified) {
         if (!booking ||
             !booking.isConfirmed ||
             booking.branchId !== receipt.branchId ||
-            booking.customerId !== receipt.customerId ||
             (booking.billingCustomerId || booking.customerId)
                 !== receipt.customerId ||
             booking.transferredAmount.gt(0) ||
@@ -93,7 +92,9 @@ export async function validateVoidBookings(tx, verified) {
         }
 
         const paymentHistory = await verifyReturnPayments(
-            tx, booking
+            tx, booking, {
+                allowZeroBillingTransferVoid: true
+            }
         );
 
         if (!paymentHistory.netPaid.eq(booking.advanceAmount)) {
