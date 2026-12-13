@@ -1,114 +1,58 @@
 import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { checkPermission } from "@/lib/permissions";
+import { scopeBranchParam } from "@/lib/branchScope";
 import prisma from "@/lib/prisma";
+import { calculateReceivingSummary } from "@/lib/receivingBreakdown";
+import { rosterMap } from "@/app/dashboard/analytics-v2/guide.mjs";
+import { loadProfitReport } from "@/app/dashboard/analytics-v2/report.mjs";
+import { summarize } from "@/app/dashboard/analytics-v2/totals.mjs";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(req) {
+    const fail = (error, status) => NextResponse.json({ error }, { status });
     try {
-        const { searchParams } = new URL(req.url);
-        const dateFrom = searchParams.get("dateFrom");
-        const dateTo = searchParams.get("dateTo");
-        const branchId = searchParams.get("branchId");
-
-        // Build search conditions
-        let fromDate = null;
-        let toDate = null;
-
-        const bookingWhere = {
-            NOT: {
-                bookingType: "STITCHING",
-                status: "CANCELLED",
-            }
-        };
-
-        const expenseWhere = {};
-
-        if (branchId) {
-            const bId = parseInt(branchId);
-            bookingWhere.branchId = bId;
-            expenseWhere.branchId = bId;
-        }
-
-        if (dateFrom || dateTo) {
-            bookingWhere.bookingDate = {};
-            expenseWhere.date = {};
-
-            if (dateFrom) {
-                fromDate = new Date(`${dateFrom}T00:00:00.000Z`);
-                bookingWhere.bookingDate.gte = fromDate;
-                expenseWhere.date.gte = fromDate;
-            }
-            if (dateTo) {
-                toDate = new Date(`${dateTo}T23:59:59.999Z`);
-                bookingWhere.bookingDate.lte = toDate;
-                expenseWhere.date.lte = toDate;
-            }
-        }
-
-        // Fetch bookings and expenses in parallel
-        const [bookings, expenses] = await Promise.all([
-            prisma.booking.findMany({
-                where: bookingWhere,
-                include: {
-                    items: {
-                        include: {
-                            selectedOptions: {
-                                include: {
-                                    stitchingOption: true
-                                }
-                            }
-                        }
-                    }
-                }
-            }),
-            prisma.stitchingExpense.findMany({
-                where: expenseWhere
-            })
-        ]);
-
-        // Calculate total stitching amount (Gross & Net) and material cost
-        let totalStitchingAmountGross = 0;
-        let totalStitchingDiscount = 0;
-        let totalActualMaterialCost = 0;
-        let totalActualStitchingCost = 0;
-
-        for (const b of bookings) {
-            for (const item of b.items) {
-                if (!item.productId) {
-                    const qty = parseFloat(item.quantity) || 1;
-                    const itemTotal = parseFloat(item.totalPrice) || 0;
-                    const itemDiscount = parseFloat(item.discount) || 0;
-                    
-                    totalStitchingAmountGross += itemTotal + itemDiscount;
-                    totalStitchingDiscount += itemDiscount;
-
-                    if (item.selectedOptions && item.selectedOptions.length > 0) {
-                        for (const opt of item.selectedOptions) {
-                            if (opt.stitchingOption) {
-                                totalActualMaterialCost += (parseFloat(opt.stitchingOption.material_cost) || 0) * qty;
-                                totalActualStitchingCost += (parseFloat(opt.stitchingOption.stitching_cost) || 0) * qty;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Calculate primary profit (Gross Stitching Profit as in the main analytics page)
-        const primaryProfit = totalStitchingAmountGross - totalStitchingDiscount - totalActualMaterialCost - totalActualStitchingCost;
-
-        // Calculate total stitching expenses (Overhead expenses)
-        const totalStitchingExpenses = expenses.reduce((sum, e) => sum + (parseFloat(e.amount) || 0), 0);
-
-        // Original Profit (Net Stitching Profit = primary profit - total stitching expenses)
-        const profit = primaryProfit - totalStitchingExpenses;
-
-        return NextResponse.json({
-            totalStitchingAmount: totalStitchingAmountGross - totalStitchingDiscount, // Net stitching charged
-            totalStitchingExpenses,
-            totalStitchingProfit: primaryProfit,
-            profit
+        const session = await getServerSession(authOptions);
+        const id = Number(session?.user?.id);
+        if (!Number.isSafeInteger(id) || id < 1) return fail("Sign in required", 401);
+        const user = await prisma.user.findUnique({
+            where: { id }, select: { isActive: true, role: true, permissions: true, branchId: true }
         });
-    } catch (error) {
-        console.error("Failed to fetch stitching expenses analytics:", error);
-        return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
+        if (!user?.isActive || !(checkPermission(user, "stitching-expenses", "view") ||
+            checkPermission(user, "stitching", "view"))) return fail("Access denied", 403);
+
+        const params = new URL(req.url).searchParams;
+        const from = params.get("dateFrom"), to = params.get("dateTo");
+        const valid = s => !s || (/^\d{4}-\d{2}-\d{2}$/.test(s) && Number.isFinite(Date.parse(s)) &&
+            new Date(s).toISOString().slice(0, 10) === s);
+        if (!valid(from) || !valid(to) || (from && to && from > to)) return fail("Invalid dates", 400);
+        const scoped = scopeBranchParam({ user }, params.get("branchId"));
+        const branchId = !scoped || scoped === "ALL" ? null : Number(scoped);
+        if (branchId !== null && (!Number.isSafeInteger(branchId) || branchId <= 0)) return fail("Invalid branch", 400);
+
+        const { data, branches } = await loadProfitReport(prisma, rosterMap, calculateReceivingSummary);
+        const branch = branches.find(b => b.id === branchId);
+        if (branchId !== null && !branch) return fail("Unknown branch", 400);
+        const z = summarize(data, branch ? branch.code || ("#" + branch.id) : "", from || "0001-01-01", to || "9999-12-31");
+        const where = branchId ? { branchId } : {};
+        if (from || to) {
+            where.date = {};
+            if (from) where.date.gte = new Date(from + "T00:00:00.000Z");
+            if (to) where.date.lte = new Date(to + "T23:59:59.999Z");
+        }
+        const expenses = await prisma.stitchingExpense.findMany({ where, select: { amount: true } });
+        const cost = expenses.reduce((sum, e) => sum + Math.round(Number(e.amount) * 100), 0);
+        const unavailable = z.events.length > 0 && !z.valid.length;
+        return NextResponse.json({
+            totalStitchingAmount: z.tailorSales / 100,
+            totalStitchingExpenses: cost / 100,
+            totalStitchingProfit: unavailable ? null : z.sp / 100,
+            profit: unavailable ? null : (z.sp - cost) / 100,
+            partial: z.partial
+        }, { headers: { "Cache-Control": "private, no-store" } });
+    } catch {
+        return fail("Unable to calculate stitching totals", 500);
     }
 }

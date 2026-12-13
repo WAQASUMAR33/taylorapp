@@ -58,6 +58,7 @@ export default function StitchingExpenseClient({ initialExpenses, expenseTitles,
     const [filterDateTo, setFilterDateTo] = useState("");
     const [filterBranchId, setFilterBranchId] = useState("");
 
+    const profitMoney = value => value == null ? "—" : "PKR " + formatMoney(value);
     // Analytics state
     const [analytics, setAnalytics] = useState({
         totalStitchingAmount: 0,
@@ -65,7 +66,7 @@ export default function StitchingExpenseClient({ initialExpenses, expenseTitles,
         totalStitchingProfit: 0,
         profit: 0,
     });
-    const [analyticsLoading, setAnalyticsLoading] = useState(false);
+    const [analyticsLoading, setAnalyticsLoading] = useState(true);
 
     useEffect(() => {
         if (!canView && !isAdmin) return;
@@ -85,7 +86,7 @@ export default function StitchingExpenseClient({ initialExpenses, expenseTitles,
                     setAnalytics(data);
                 }
             } catch (err) {
-                console.error("Error fetching stitching expenses analytics:", err);
+                if (isMounted) setAnalytics({ failed: true });
             } finally {
                 if (isMounted) {
                     setAnalyticsLoading(false);
@@ -366,11 +367,11 @@ export default function StitchingExpenseClient({ initialExpenses, expenseTitles,
                                 </Box>
                             ) : (
                                 <Typography variant="h5" fontWeight={800} color="success.main" sx={{ mt: 0.5 }}>
-                                    PKR {formatMoney((analytics.totalStitchingProfit || 0))}
+                                    {profitMoney(analytics.totalStitchingProfit)}
                                 </Typography>
                             )}
                             <Typography variant="caption" color="text.secondary">
-                                Excludes stitching expenses
+                                {analytics.failed ? "Could not load totals. Please refresh." : analytics.totalStitchingProfit == null ? "Analytics V2 · Profit unavailable" : analytics.partial ? "Analytics V2 · Partial profit" : "Analytics V2 · Before stitching expenses"}
                             </Typography>
                         </Box>
                         <Box
@@ -413,7 +414,7 @@ export default function StitchingExpenseClient({ initialExpenses, expenseTitles,
                                 </Box>
                             ) : (
                                 <Typography variant="h5" fontWeight={800} color="error.main" sx={{ mt: 0.5 }}>
-                                    PKR {formatMoney(analytics.totalStitchingExpenses)}
+                                    {profitMoney(analytics.totalStitchingExpenses)}
                                 </Typography>
                             )}
                             <Typography variant="caption" color="text.secondary">
@@ -467,11 +468,11 @@ export default function StitchingExpenseClient({ initialExpenses, expenseTitles,
                                     color={analytics.profit >= 0 ? "primary.main" : "warning.main"} 
                                     sx={{ mt: 0.5 }}
                                 >
-                                    PKR {formatMoney(analytics.profit)}
+                                    {profitMoney(analytics.profit)}
                                 </Typography>
                             )}
                             <Typography variant="caption" color="text.secondary">
-                                Stitching Profit - Stitching Expenses
+                                {analytics.failed ? "Totals unavailable" : (analytics.partial ? "Partial · " : "") + "Stitching profit minus stitching expenses"}
                             </Typography>
                         </Box>
                         <Box

@@ -58,6 +58,7 @@ const navSections = [
         items: [
             { name: "Dashboard", href: "/dashboard", icon: LayoutDashboard, moduleKey: "dashboard", roles: ["ADMIN", "MANAGER", "STAFF"] },
             { name: "Analytics", href: "/dashboard/analytics", icon: BarChart3, moduleKey: "analytics", roles: ["ADMIN", "MANAGER"] },
+            { name: "Analytics V2 · خلاصہ", href: "/dashboard/analytics-v2", icon: BarChart3, moduleKey: "analytics-v2", roles: ["ADMIN"] },
         ],
     },
     {
@@ -208,6 +209,7 @@ export default function Sidebar({ collapsed, setCollapsed, drawerWidth, collapse
     const isItemAllowed = useCallback((item) => {
         if (!session) return false;
 
+        if (item.moduleKey === "analytics-v2") return checkPermission(session, item.moduleKey, "view");
         if (item.moduleKey === "interbranch-settlements") {
             return session?.user?.role === "ADMIN";
         }

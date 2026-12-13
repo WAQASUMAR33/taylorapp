@@ -292,6 +292,7 @@ export async function POST(req) {
 
             const updatedBookings = [];
             const deliveryRecords = [];
+            const counterReceipts = [];
             const processedDeliveryItems = new Set();
 
             // 1. Process delivery and financial updates for each target booking
@@ -434,6 +435,7 @@ export async function POST(req) {
                                 }
                             });
 
+                            deliveryRecords[deliveryRecords.length - 1].deliveredItemId = newDeliveredItem.id;
                             if (item.selectedOptions && item.selectedOptions.length > 0) {
                                 await tx.booking_item_stitching_option.createMany({
                                     data: item.selectedOptions.map(opt => ({
@@ -588,6 +590,7 @@ export async function POST(req) {
                         }
                     });
 
+                    counterReceipts.push(receiving.id);
                     await saveDirectReceivingClassification(
                         tx,
                         {
@@ -804,6 +807,17 @@ export async function POST(req) {
             if (isStaffSubmission &&
                 (submittedBookingPay > 0 || requiresDeliveryVerification)) {
                 return { success: true, pending: true, message: 'Submitted for cashier verification', bookings: updatedBookings };
+            }
+            // Direct handover evidence only. No cash or ledger posting.
+            if (!isStaffSubmission && deliveryRecords.length && effectiveBillingId) {
+                const now = new Date();
+                await tx.pendingpayment.create({ data: {
+                    customerId: effectiveBillingId, bookingId: primaryBooking.id, branchId,
+                    source: "DELIVERY", status: "APPROVED", amount: 0, approvedAmount: 0,
+                    submittedAt: now, approvedAt: now, submittedById: Number(session.user.id),
+                    approvedById: Number(session.user.id), description: "Direct handover record",
+                    payload: { deliveries: deliveryRecords, direct: true, counterReceipts }
+                } });
             }
             return updatedBookings.length === 1 ? updatedBookings[0] : { success: true, count: updatedBookings.length, bookings: updatedBookings };
         }, {

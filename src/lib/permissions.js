@@ -38,6 +38,11 @@ export function checkPermission(session, moduleKey, action = "view") {
         }
     }
 
+    // Analytics V2 includes financial data for every branch. Require an explicit grant.
+    if (moduleKey === "analytics-v2") {
+        return action === "view" && permissions?.["analytics-v2"]?.view === true;
+    }
+
     if (permissions && typeof permissions === "object" && permissions !== null && permissions[moduleKey]) {
         const mod = permissions[moduleKey];
         if (mod && mod[action] !== undefined) {

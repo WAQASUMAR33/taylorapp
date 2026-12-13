@@ -106,6 +106,7 @@ export async function POST(req) {
             // 2. Process items
             let itemsLeftBehind = false;
             const deliveryRecords = [];
+            const counterReceipts = [];
             const processedDeliveryItems = new Set();
 
             for (const deliverInfo of itemsToDeliver) {
@@ -235,6 +236,7 @@ export async function POST(req) {
                     });
 
                     // C. Copy selected options
+                    deliveryRecords[deliveryRecords.length - 1].deliveredItemId = newDeliveredItem.id;
                     if (item.selectedOptions && item.selectedOptions.length > 0) {
                         await tx.booking_item_stitching_option.createMany({
                             data: item.selectedOptions.map(opt => ({
@@ -374,6 +376,7 @@ export async function POST(req) {
                 });
 
                 if (payment.bookingId) {
+                    counterReceipts.push(receiving.id);
                     await saveDirectReceivingClassification(
                         tx,
                         {
@@ -537,6 +540,17 @@ export async function POST(req) {
                 };
             }
 
+            // Direct handover evidence only. No cash or ledger posting.
+            if (!isStaffSubmission && deliveryRecords.length && effectiveBillingId) {
+                const now = new Date();
+                await tx.pendingpayment.create({ data: {
+                    customerId: effectiveBillingId, bookingId: booking.id, branchId,
+                    source: "DELIVERY", status: "APPROVED", amount: 0, approvedAmount: 0,
+                    submittedAt: now, approvedAt: now, submittedById: Number(session.user.id),
+                    approvedById: Number(session.user.id), description: "Direct handover record",
+                    payload: { deliveries: deliveryRecords, direct: true, counterReceipts }
+                } });
+            }
             return updatedBooking;
         }, {
             maxWait: 5000,

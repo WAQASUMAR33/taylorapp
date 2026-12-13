@@ -11,6 +11,7 @@ import {
     TextField as VoidTextField
 } from "@mui/material";
 
+import { useSearchParams } from "next/navigation";
 import { formatMoney } from "@/lib/formatMoney.mjs";
 
 import { useState, useEffect, useCallback } from "react";
@@ -433,16 +434,23 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
 
     const initialToday = initialData?.dateFrom || getTodayString();
 
+    // A read-only shortcut from Analytics V2. Keep normal roster defaults otherwise.
+    const reviewParams = useSearchParams();
+    const reviewDay = reviewParams.get("reviewDay") || "";
+    const reviewId = reviewParams.get("reviewId") || "";
+    const reviewSearch = /^[1-9]\d{0,9}$/.test(reviewId) && /^\d{4}-\d{2}-\d{2}$/.test(reviewDay)
+        ? "REC-" + reviewId : "";
+
     // Filter states
     const [source, setSource] = useState("ALL"); // ALL | PRODUCT | STITCHING | LEDGER
-    const [searchQuery, setSearchQuery] = useState("");
-    const [debouncedSearch, setDebouncedSearch] = useState("");
+    const [searchQuery, setSearchQuery] = useState(reviewSearch);
+    const [debouncedSearch, setDebouncedSearch] = useState(reviewSearch);
     const [selectedBranchId, setSelectedBranchId] = useState("ALL");
 
     // Date range filter states - defaults to current date (TODAY)
-    const [datePreset, setDatePreset] = useState(initialData?.datePreset || "TODAY");
-    const [dateFrom, setDateFrom] = useState(initialData?.dateFrom || initialToday);
-    const [dateTo, setDateTo] = useState(initialData?.dateTo || initialToday);
+    const [datePreset, setDatePreset] = useState(reviewSearch ? "CUSTOM" : initialData?.datePreset || "TODAY");
+    const [dateFrom, setDateFrom] = useState(reviewSearch ? reviewDay : initialData?.dateFrom || initialToday);
+    const [dateTo, setDateTo] = useState(reviewSearch ? reviewDay : initialData?.dateTo || initialToday);
 
     // Sorting states
     const [sortBy, setSortBy] = useState("date");
@@ -453,7 +461,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
     const limit = 12;
 
     // Data states
-    const [transactions, setTransactions] = useState(initialData?.transactions || []);
+    const [transactions, setTransactions] = useState(reviewSearch ? [] : initialData?.transactions || []);
     const [totalCount, setTotalCount] = useState(initialData?.totalCount || 0);
     const [totalPages, setTotalPages] = useState(initialData?.totalPages || 1);
     const [summary, setSummary] = useState(() => ({
@@ -734,7 +742,11 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
             if (!res.ok) setInterbranchSummary(null);
             if (res.ok) {
                 const data = await res.json();
-                setTransactions(data.transactions || []);
+                const records = data.transactions || [];
+                // The normal text search can also match an amount or another receipt.
+                const exact = reviewSearch && debouncedSearch === reviewSearch &&
+                    dateFrom === reviewDay && dateTo === reviewDay;
+                setTransactions(exact ? records.filter(r => r.receivingId === Number(reviewId)) : records);
                 setInterbranchSummary(data.interbranchSummary || null);
                 setTotalCount(data.totalCount || 0);
                 setTotalPages(data.totalPages || 1);
@@ -765,11 +777,22 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
             setLoading(false);
         }
     }, [page, limit, source, debouncedSearch, dateFrom, dateTo,
-        sortBy, sortOrder, selectedBranchId]);
+        sortBy, sortOrder, selectedBranchId, reviewSearch, reviewDay, reviewId]);
 
     // Refetch when dependencies change
     useEffect(() => {
         fetchTransactions();
+    }, [fetchTransactions]);
+
+    useEffect(() => {
+        const refreshRoster = () => { void fetchTransactions(); };
+        const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("grace-receipt-change") : null;
+        if (channel) channel.onmessage = refreshRoster;
+        window.addEventListener("focus", refreshRoster);
+        return () => {
+            channel?.close();
+            window.removeEventListener("focus", refreshRoster);
+        };
     }, [fetchTransactions]);
 
     const applyDatePreset = (preset) => {
@@ -1161,6 +1184,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                     )}
                     <TextField
                         size="small"
+                        label={reviewSearch && searchQuery === reviewSearch ? "Receipt ID / رسید" : undefined}
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
                         placeholder="Search receipt, customer..."

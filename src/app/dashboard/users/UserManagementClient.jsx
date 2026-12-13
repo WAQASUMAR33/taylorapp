@@ -37,6 +37,7 @@ const MODULES = [
     { key: "measurements", label: "Measurements", icon: Ruler, actions: ["view", "create", "edit", "delete"] },
     { key: "bookings", label: "Bookings", icon: Calendar, actions: ["view", "create", "edit", "delete", "receive_cash"] },
     { key: "analytics", label: "Analytics", icon: BarChart3, actions: ["view"] },
+    { key: "analytics-v2", label: "Analytics V2 (both branches)", icon: BarChart3, actions: ["view"] },
     { key: "sale-list", label: "Sale History", icon: ClipboardList, actions: ["view"] },
     { key: "sale-returns", label: "Sale Returns", icon: RotateCcw, actions: ["view", "create", "edit", "delete"] },
     { key: "products", label: "Products", icon: Package, actions: ["view", "create", "edit", "delete"] },
@@ -100,7 +101,7 @@ function getDefaultPermissions(role) {
     if (role === "ADMIN") return FULL_PERMISSIONS;
     if (role === "MANAGER") return Object.fromEntries(
         MODULES.map(m => [m.key, Object.fromEntries(
-            m.actions.map(a => [a, a !== "classify_receiving" && m.key !== "users" && m.key !== "branches" && m.key !== "settings"])
+            m.actions.map(a => [a, a !== "classify_receiving" && m.key !== "analytics-v2" && m.key !== "users" && m.key !== "branches" && m.key !== "settings"])
         )])
     );
     if (role === "CASHIER") return Object.fromEntries(
@@ -311,7 +312,13 @@ export default function UserManagementClient({ initialUsers, initialBranches = [
             password: "",
             isActive: user.isActive ?? true,
             branchId: user.branchId || user.branch?.id || (branches.length > 0 ? branches[0].id : 1),
-            permissions: user.permissions || getDefaultPermissions(user.role || "STAFF"),
+            permissions: (() => {
+                let grants = user.permissions;
+                if (typeof grants === "string") {
+                    try { grants = JSON.parse(grants); } catch { return {}; }
+                }
+                return grants || getDefaultPermissions(user.role || "STAFF");
+            })(),
         });
         setActiveTab(0);
         setShowForm(true);
