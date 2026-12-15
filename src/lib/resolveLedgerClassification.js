@@ -1,8 +1,9 @@
+import { neutralEdit, directPlan, savePlan } from "./receivingReconcile.mjs";
 import { verifyReturnPayments } from "@/lib/verifyReturnPayments";
 import { classifyLedgerPayment } from "./classifyLedgerPayment.mjs";
 
 export async function resolveLedgerClassification(
-    tx, booking, amount, receivingId
+    tx, booking, amount, receivingId, directWrite = false
 ) {
     const unknown = {
         productAmount: 0,
@@ -65,7 +66,7 @@ export async function resolveLedgerClassification(
             history.every((h, i) =>
                 h.branchId === booking.branchId &&
                 h.customerId === booking.customerId &&
-                cents(h.advanceAmount) === 0 &&
+                (cents(h.advanceAmount) === 0 || neutralEdit(h, booking)) &&
                 cents(h.revisedTotal) - cents(h.previousTotal)
                     === cents(h.adjustment) &&
                 (cents(h.adjustment) === 0 || h.ledgerEntryId != null) &&
@@ -166,6 +167,7 @@ export async function resolveLedgerClassification(
         return rejectClassification("RULE_102");
     }
 
+    const priorProduct = product > 0 ? product - recordedDiscount : 0;
     if (additionalDiscount > 0) {
         if (product > 0) {
             // Mixed bookings: discount applies to product only.
@@ -206,6 +208,10 @@ export async function resolveLedgerClassification(
         allocations.map(a => [a.receivingId, a])
     );
 
+    const directOnly = directWrite && !allocations.length &&
+        receipts.every(r => r.classificationVersion === 2 &&
+            ["Advance", "Receiving"].includes(r.source));
+    let needsReplay = false;
     let verifiedPaid = 0;
     let savedProduct = 0;
     let savedStitching = 0;
@@ -256,10 +262,11 @@ export async function resolveLedgerClassification(
 
             if (![p, s, u, a].every(
                 n => Number.isSafeInteger(n) && n >= 0
-            ) || p + s + u !== a || u > 0) {
+            ) || p + s + u !== a || (u > 0 && !directOnly)) {
                 return rejectClassification("RULE_186");
             }
 
+            if (u > 0) needsReplay = true;
             savedProduct += p;
             savedStitching += s;
         }
@@ -292,7 +299,8 @@ export async function resolveLedgerClassification(
 
     if (savedProduct > Math.min(product, paid) ||
         savedStitching > Math.max(0, paid - product)) {
-        return rejectClassification("RULE_221");
+        if (!directOnly) return rejectClassification("RULE_221");
+        needsReplay = true;
     }
 
     try {
@@ -308,7 +316,7 @@ export async function resolveLedgerClassification(
         return rejectClassification("RULE_234");
     }
 
-    return classifyLedgerPayment({
+    const result = classifyLedgerPayment({
         amount,
         productTotal: product / 100,
         stitchingTotal: stitching / 100,
@@ -317,4 +325,18 @@ export async function resolveLedgerClassification(
         outstanding: booking.remainingAmount,
         verified: verifiedPaid === paid
     });
+    if (needsReplay && result.unclassifiedAmount === 0) {
+        const credits = await tx.ledgerentry.findMany({
+            where: { receivingId: { in: receipts.map(r => r.id) }, type: "CREDIT" }
+        });
+        let plan;
+        try {
+            plan = directPlan(receipts, product, paid, booking, credits, priorProduct);
+        } catch {
+            return rejectClassification("UNVERIFIED_PRIOR_SPLIT");
+        }
+        // The caller owns the payment transaction. A failed write must roll it back.
+        await savePlan(tx, plan);
+    }
+    return result;
 }

@@ -23,7 +23,8 @@ export async function saveDirectReceivingClassification(
         tx,
         bookingBeforePayment,
         amount,
-        receipt.id
+        receipt.id,
+        true
     );
 
     const product = cents(classification.productAmount);
