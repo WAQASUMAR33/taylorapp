@@ -230,7 +230,7 @@ export function mount(root,data,refresh,filters={},simulate){
   const z=stats,d=root.querySelector('dialog');
   investigating=k==='owner';reviewing=k==='review';
   d.querySelector('input').placeholder=investigating||k==='received'?'Search receipt, customer or booking':'Search customer, phone or booking';
-  d.querySelector('.tools').hidden=investigating&&z.owner.length===1;
+  d.querySelector('.tools').hidden=false;
   d.querySelector('h3').innerHTML=k==='profit'?profitTitle():labels[k];
   d.querySelector('.netSummary').innerHTML=k==='profit'?
     '<small>'+from+' — '+to+' · Rs.</small>'+
@@ -362,7 +362,7 @@ export function mount(root,data,refresh,filters={},simulate){
    (details||'<p>No booking linked / بکنگ نہیں ملی</p>')+
    '<small>Receipt reference / رسید نمبر <bdi dir="ltr">'+esc(r.ref)+'</bdi></small></div></div>';
   if(expand)return '<div class="ticket"><div class="receiptHead">'+head+'</div>'+contents+'</div>';
-  return '<details class="ticket"><summary>'+head+'</summary>'+contents+'</details>';
+  return '<details data-ticket="'+r.id+'" class="ticket"><summary>'+head+'</summary>'+contents+'</details>';
  }
  let saving=false;
  async function classify(form){
@@ -391,6 +391,7 @@ export function mount(root,data,refresh,filters={},simulate){
     await saveCorrection(r.id,body);
     filters.notice='Saved to roster / محفوظ ہو گیا · '+r.ref;
     status.textContent=filters.notice;
+    filters.savedReceipt=r.id;
     refresh();
    }
   }catch(error){status.textContent=error.message||'Refresh and check the roster';submit.disabled=false}
@@ -402,7 +403,7 @@ export function mount(root,data,refresh,filters={},simulate){
   if(investigating){
     const linkedOrders=new Map(data.orders.map(b=>[b.id,b]));
     const found=stats.owner.filter(r=>[rosterNo(r.id),r.ref,r.id,r.name,r.measure,r.code,r.date,r.reason,r.mode,fmt(r.amount),r.amount/100,...r.links.flatMap(x=>{const b=linkedOrders.get(x.id);return [x.no,b?.phone,b?.measure,b?.name]})].join(' ').toLowerCase().includes(q)).sort((a,b)=>b.date.localeCompare(a.date)||b.id-a.id);
-    d.querySelector('.results').innerHTML=(found.length===1?'':'<div class="context">'+found.length+' receipts · All dates / تمام تاریخیں</div>')+'<div class="ownerList">'+found.slice(0,limit).map(r=>investigate(r,linkedOrders,found.length===1)).join('')+'</div>'+(found.length>limit?button('more','Show more'):'');
+    d.querySelector('.results').innerHTML=(!found.length?'<p role="status">'+(q?'No matches. Clear the search to see all receipts.':'All receipts reviewed / تمام رسیدیں چیک ہو گئیں')+'</p>':'')+(found.length===1?'':'<div class="context">'+found.length+' receipts · All dates / تمام تاریخیں</div>')+'<div class="ownerList">'+found.slice(0,limit).map(r=>investigate(r,linkedOrders,found.length===1)).join('')+'</div>'+(found.length>limit?button('more','Show more'):'');
     return;
   }
   const matching=rows.filter(r=>(age.hidden||r[6]>Number(age.value))&&r.join(' ').toLowerCase().includes(q));
@@ -457,5 +458,35 @@ export function mount(root,data,refresh,filters={},simulate){
  const types=['click','input','change','submit'];
  draw();types.forEach(t=>root.addEventListener(t,handle));
  if(data.demo&&data.owner.length)show('owner');
- return ()=>{Object.assign(filters,{from,to,branch,chart});types.forEach(t=>root.removeEventListener(t,handle));root.replaceChildren()};
+ const prior=filters.receiptReview;
+ delete filters.receiptReview;
+ const saved=filters.savedReceipt;
+ delete filters.savedReceipt;
+ if(prior&&!data.demo){
+   show('owner');
+   const dialog=root.querySelector('dialog');
+   dialog.querySelector('input').value=prior.query;
+   limit=prior.limit;
+   results();
+   for(const ticket of dialog.querySelectorAll('details[data-ticket]')){
+     if(prior.expanded.includes(ticket.dataset.ticket))ticket.open=true;
+   }
+   if(saved){
+     const note=document.createElement('small');
+     note.setAttribute('role','status');
+     note.textContent=filters.notice;
+     dialog.querySelector('.line').append(note);
+   }
+   dialog.scrollTop=prior.scroll;
+ }
+ return ()=>{
+   const dialog=root.querySelector('dialog');
+   if(investigating&&dialog?.open&&!data.demo){
+     filters.receiptReview={
+       query:dialog.querySelector('input').value,limit,scroll:dialog.scrollTop,
+       expanded:Array.from(dialog.querySelectorAll('details[data-ticket][open]'),
+         ticket=>ticket.dataset.ticket).filter(id=>id!==String(filters.savedReceipt))
+     };
+   }
+   Object.assign(filters,{from,to,branch,chart});types.forEach(t=>root.removeEventListener(t,handle));root.replaceChildren()};
 }
