@@ -103,8 +103,6 @@ export function mount(root,data,refresh,filters={},simulate){
     '<div class="cards">'+['newDebt','recovery','udhar','shop'].map(card).join('')+'</div>'+
     '<div class="notices">'+
     (z.owner.length?button('owner','⚑ '+labels.owner+' · '+z.owner.length+' receipts · '+rs(total(z.owner,r=>r.unknown))+' unclassified / غیر واضح · From Dec 2026 ›','warn ownerFlag'):'')+
-    (z.incomplete?button('review','⚠ '+(z.review.length+z.issues.length)+' records need review · '+labels.review+' · From Dec 2026 ›','warn'):'')+
-    (!data.readOnly&&z.cleared.length+z.clearedIssues.length?button('clearedAlerts','Reviewed / جانچ مکمل · '+(z.cleared.length+z.clearedIssues.length)):'')+
     '</div>'+
     (z.alertGaps.length?button('history',z.alertGaps.length+' orders lack complete delivery dates. Udhar movements are partial / ادھار کی تاریخ نامکمل ›','hint'):'')+
     '<div class="orderRow">'+button('active','<b>'+z.active.length+'</b> '+labels.active+' <small>All dates · تمام تاریخیں</small><strong>›</strong>','activeOrders')+
@@ -122,7 +120,7 @@ export function mount(root,data,refresh,filters={},simulate){
     '<details><summary>'+pair('How totals work','حساب کی تفصیل')+'</summary><p>Sales use revised bills on their booking dates. Edits recalculate prior receipt profit using the latest items and costs. A confirmed excess stays in receipts as customer credit, outside profit. Activity shows their current status. Collections use receipt dates, less cash refunds, assigned to the selling branch. Unlinked money is shown once at the receiving branch without profit or debt reduction. The receipt list uses the receiving branch across all dates. Unresolved product or stitching amounts are withheld from cost recovery and profit until classified. After review, reconciled bookings follow the product-first rule. Cash/bank checks are separate. Earlier payments count toward costs. Product clears first, then stitching. Expenses reduce product profit only. Stitching uses current option rates. Within each category, payments follow booking line order, one unit at a time. The current unit covers its own labour and materials proportionally before earning profit. Amounts are calculated allocations. Conflicting owner splits require review.</p>'+
     '<p>Udhar and shop balances are current across all dates. Payments cover delivered value first for Udhar. Active orders count each confirmed booking with items still at the shop once, including paid and partial orders across all dates. Old orders are the subset over 30 days. New Udhar starts when delivered goods exceed payments received. Later payments count as recovery, even on the same day. Advances and payments at that handover cover the bill first. Missing history is excluded. A dash means unavailable.</p>'+
     '<p lang="ur" dir="rtl">ترمیم کے بعد نیا بل شمار ہوگا۔ سامان دینے کے بعد اسی دن ملنے والی بقایا رقم بھی ادھار وصولی ہے۔ پہلے کپڑے کی لاگت اور منافع، پھر سلائی۔ صرف دیے گئے سامان کی بقایا رقم ادھار ہے۔ دکان پر موجود آرڈر الگ ہیں۔ جاری آرڈر میں دکان پر موجود تمام آرڈر شامل ہیں، چاہے رقم پوری مل چکی ہو۔ پرانے آرڈر انہی میں سے ہیں۔</p></details>'+
-    '<dialog aria-labelledby="gv-title"><div class="line"><h3 id="gv-title"></h3>'+(data.demo?button('review','Check bookings / بکنگ چیک کریں')+button('owner','Review receipts / رسیدیں دیکھیں'):'')+''+button('close','Close ×')+'</div><div class="netSummary"></div><div class="tools"><input type="search" aria-label="Search" placeholder="Search / تلاش"><select aria-label="Minimum age"><option value="30">Over 30 days</option><option value="60">Over 60 days</option><option value="90">Over 90 days</option></select></div><div class="results"></div></dialog>';
+    '<dialog aria-labelledby="gv-title"><div class="line"><h3 id="gv-title"></h3>'+(data.demo?button('owner','Review receipts / رسیدیں دیکھیں'):'')+''+button('close','Close ×')+'</div><div class="netSummary"></div><div class="tools"><input type="search" aria-label="Search" placeholder="Search / تلاش"><select aria-label="Minimum age"><option value="30">Over 30 days</option><option value="60">Over 60 days</option><option value="90">Over 90 days</option></select></div><div class="results"></div></dialog>';
   plot();
  }
  function salesPanel(z){
@@ -134,7 +132,7 @@ export function mount(root,data,refresh,filters={},simulate){
    box('tailorSales',1,rs(z.tailorSales),fmt(total(z.bills,b=>b.suits)*100)+' suits')+
    box('units',2,quantityFmt(z.units),z.styles+' distinct products · Net of returns')+
    box('discounts',3,rs(z.discounts),'Already deducted from sales')+'</div>'+
-   (z.sales!==z.clothSales+z.tailorSales?'<small>Sales split needs review. Check the flagged bookings.</small>':'')+'</section>';
+   (z.sales!==z.clothSales+z.tailorSales?'<small>Sales split needs review. Check the sales breakdown in Bookings.</small>':'')+'</section>';
  }
  function plot(){
   const n=Math.min(14,1+(Date.parse(to)-Date.parse(from))/86400000),days=(Date.parse(to)-Date.parse(from))/86400000+1;
