@@ -311,19 +311,16 @@ export function build({saved=new Map(),roster=saved,bookings,receipts,allocation
 
 // Load the same complete receipt history for both reports before filtering.
 export async function loadProfitReport(prisma,rosterMap,calculateReceivingSummary){
-  const [bookings,receipts,allocations,returns,expenses,checks,branches,edits]=await prisma.$transaction([
+  const [bookings,receipts,allocations,returns,expenses,checks,branches,edits,items,choices,rates]=await prisma.$transaction([
     prisma.booking.findMany({where:{isConfirmed:true},orderBy:{bookingDate:"desc"},select:{
       id:true,bookingNumber:true,bookingDate:true,branchId:true,status:true,totalAmount:true,
-      advanceAmount:true,transferredAmount:true,remainingAmount:true,customer:{select:{name:true,phone:true,measurementNo:true}},
-      items:{orderBy:{id:"asc"},select:{id:true,itemStatus:true,productId:true,unitPrice:true,stitchingType:true,product:{select:{name:true,sku:true}},totalPrice:true,discount:true,costPrice:true,
-        quantity:true,returnedQuantity:true,selectedOptions:{select:{price:true,stitchingOption:{select:{
-          name:true,stitching_cost:true,material_cost:true}}}}}}
+      advanceAmount:true,transferredAmount:true,remainingAmount:true,customer:{select:{name:true,phone:true,measurementNo:true}}
     }}),
     prisma.receiving.findMany({where:{voidedAt:null,voidRecord:null,customer:{name:{not:"Cash Account"}}},select:{
       id:true,branchId:true,bookingId:true,source:true,customerId:true,bankId:true,
       customer:{select:{name:true,measurementNo:true}},
       classificationVersion:true,productReceivingAmount:true,stitchingReceivingAmount:true,unclassifiedReceivingAmount:true,
-      ledgerEntries:{where:{type:"DEBIT"},select:{amount:true,customerId:true,customer:{select:{code:true,name:true}}}},
+      ledgerEntries:{where:{type:"DEBIT",receiving:{is:{paymentMode:"BOTH"}}},select:{amount:true,customerId:true,customer:{select:{code:true,name:true}}}},
       receiptNo:true,createdAt:true,receivingDate:true,amount:true,paymentMode:true}}),
     prisma.ledgerpaymentallocation.findMany({select:{receivingId:true,pendingPaymentId:true,bookingId:true,amount:true,productAmount:true,stitchingAmount:true,unclassifiedAmount:true}}),
     prisma.sale_return.findMany({select:{bookingId:true,returnNumber:true,branchId:true,returnDate:true,
@@ -332,8 +329,28 @@ export async function loadProfitReport(prisma,rosterMap,calculateReceivingSummar
     prisma.pendingpayment.findMany({where:{status:"APPROVED",source:{in:["CHECKOUT","BOOKING_PAY","DELIVERY","LEDGER"]}},
       select:{id:true,source:true,submittedAt:true,payload:true}}),
     prisma.branch.findMany({select:{id:true,code:true},orderBy:{id:"asc"}}),
-    prisma.bookingedithistory.findMany({select:{bookingId:true,createdAt:true,revisedTotal:true,advanceAmount:true},orderBy:[{createdAt:"asc"},{id:"asc"}]})
+    prisma.bookingedithistory.findMany({select:{bookingId:true,createdAt:true,revisedTotal:true,advanceAmount:true},orderBy:[{createdAt:"asc"},{id:"asc"}]}),
+    prisma.booking_item.findMany({where:{booking:{isConfirmed:true}},orderBy:{id:"asc"},select:{
+      bookingId:true,id:true,itemStatus:true,productId:true,unitPrice:true,stitchingType:true,
+      product:{select:{name:true,sku:true}},totalPrice:true,discount:true,costPrice:true,
+      quantity:true,returnedQuantity:true}}),
+    prisma.booking_item_stitching_option.findMany({where:{bookingItem:{booking:{isConfirmed:true}}},
+      orderBy:{id:"asc"},select:{bookingItemId:true,stitchingOptionId:true,price:true}}),
+    prisma.stitching_option.findMany({select:{id:true,name:true,stitching_cost:true,material_cost:true}})
   ],{isolationLevel:"RepeatableRead"});
+  const rateIndex=new Map(rates.map(rate=>[rate.id,rate]));
+  const billIndex=new Map(), itemIndex=new Map();
+  for(const bill of bookings){bill.items=[];billIndex.set(bill.id,bill)}
+  for(const line of items){
+    line.selectedOptions=[];
+    itemIndex.set(line.id,line);
+    billIndex.get(line.bookingId).items.push(line);
+  }
+  for(const choice of choices){
+    itemIndex.get(choice.bookingItemId).selectedOptions.push({
+      price:choice.price, stitchingOption:rateIndex.get(choice.stitchingOptionId)??null
+    });
+  }
   const roster=await rosterMap(calculateReceivingSummary,bookings,receipts,allocations);
   const saved=new Map(receipts.filter(r=>[1,2,3].includes(r.classificationVersion)&&roster.has(r.id)).map(r=>[r.id,roster.get(r.id)]));
   const data=build({roster,saved,bookings,receipts,allocations,returns,expenses,checks,branches,edits},day(new Date()));

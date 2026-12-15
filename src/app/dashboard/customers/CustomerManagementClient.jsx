@@ -187,13 +187,7 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
         address: "",
         measurementNo: "",
     });
-    const [debouncedFilters, setDebouncedFilters] = useState({
-        name: "",
-        fatherName: "",
-        phone: "",
-        address: "",
-        measurementNo: "",
-    });
+    const [debouncedFilters, setDebouncedFilters] = useState(customerSearchFilters);
     const [showCustomerGrid, setShowCustomerGrid] = useState(false);
 
     const FIELD_SX = {
@@ -230,7 +224,10 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
     // Debounce multi-field search filters
     useEffect(() => {
         const handler = setTimeout(() => {
-            setDebouncedFilters(customerSearchFilters);
+            setDebouncedFilters(previous =>
+                Object.keys(customerSearchFilters).every(key => previous[key] === customerSearchFilters[key])
+                    ? previous : customerSearchFilters
+            );
             setPage(0);
         }, 400);
         return () => clearTimeout(handler);

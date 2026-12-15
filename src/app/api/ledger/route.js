@@ -7,6 +7,31 @@ import { recordBranchPaymentAllocation } from "@/lib/branchPaymentAllocation";
 import { adjustCustomerBranchBalance } from "@/lib/customerBranchAccounting";
 import { allocateLedgerPayment } from "@/lib/allocateLedgerPayment";
 import { NextResponse } from "next/server";
+import {gzip} from "node:zlib";
+import {promisify} from "node:util";
+
+const compressLedger = promisify(gzip);
+async function ledgerResponse(req, result) {
+    const plain = NextResponse.json(result);
+    plain.headers.set("Cache-Control","private, no-store");
+    plain.headers.set("Vary","Accept-Encoding, X-Grace-Compact");
+    if(req.headers.get("X-Grace-Compact")!=="1") return plain;
+    const accepts = (req.headers.get("accept-encoding")||"").split(",").some(value=>{
+        const [coding,...params]=value.trim().toLowerCase().split(";");
+        return coding.trim()==="gzip" && params.every(p=>/^q=/.test(p.trim()) && Number(p.trim().slice(2))>0);
+    });
+    if(!accepts) return plain;
+    try {
+        const bytes = new Uint8Array(await plain.clone().arrayBuffer());
+        if(bytes.length<4096) return plain;
+        const compressed = await compressLedger(bytes,{level:3});
+        if(compressed.length>=bytes.length) return plain;
+        const headers = new Headers(plain.headers);
+        headers.delete("content-length");
+        headers.set("Content-Encoding","gzip");
+        return new Response(compressed,{headers});
+    } catch { return plain; }
+}
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import prisma from "@/lib/prisma";
@@ -422,7 +447,7 @@ export async function GET(req) {
             } : null
         }));
 
-        return NextResponse.json({
+        return await ledgerResponse(req,{
             entries: serializedEntries,
             totalCount,
             totals,

@@ -2,6 +2,16 @@
 
 import { useState, useMemo, useCallback, useEffect } from "react";
 import Link from "next/link";
+import {useRef as useNavRef} from "react";
+
+function guardNavigation(event, href, current, target, setTarget) {
+    if (target.current === href || (!target.current && current === href)) {
+        event.preventDefault();
+        return;
+    }
+    target.current = href;
+    setTarget(href);
+}
 import { usePathname } from "next/navigation";
 import {
     LayoutDashboard,
@@ -57,7 +67,6 @@ const navSections = [
         title: "OVERVIEW",
         items: [
             { name: "Dashboard", href: "/dashboard", icon: LayoutDashboard, moduleKey: "dashboard", roles: ["ADMIN", "MANAGER", "STAFF"] },
-            { name: "Analytics", href: "/dashboard/analytics", icon: BarChart3, moduleKey: "analytics", roles: ["ADMIN", "MANAGER"] },
             { name: "Analytics V2 · خلاصہ", href: "/dashboard/analytics-v2", icon: BarChart3, moduleKey: "analytics-v2", roles: ["ADMIN"] },
         ],
     },
@@ -110,6 +119,20 @@ const navSections = [
 
 export default function Sidebar({ collapsed, setCollapsed, drawerWidth, collapsedDrawerWidth }) {
     const pathname = usePathname();
+    const navTarget = useNavRef(null);
+    const [going,setGoing] = useState(null);
+    useEffect(() => {
+        navTarget.current = null;
+        setGoing(null);
+    }, [pathname]);
+    useEffect(() => {
+        if (!going) return;
+        const retry = setTimeout(() => {
+            navTarget.current = null;
+            setGoing(null);
+        }, 20000);
+        return () => clearTimeout(retry);
+    }, [going]);
     const { data: session } = useSession();
     const theme = useTheme();
     const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
@@ -128,10 +151,15 @@ export default function Sidebar({ collapsed, setCollapsed, drawerWidth, collapse
         }
 
         let active = true;
-        let controller;
+        let controller, busy=false, queued=false, last=0;
 
-        const refreshCount = async () => {
-            controller?.abort();
+        const refreshCount = async (event) => {
+            if (!active || document.hidden) return;
+            const forced = event?.type === "cashier-approvals-updated";
+            if (busy) { if (forced) queued=true; return; }
+            if (event?.type === "focus" && Date.now()-last<1500) return;
+            busy=true;
+            last=Date.now();
             controller = new AbortController();
 
             try {
@@ -159,7 +187,10 @@ export default function Sidebar({ collapsed, setCollapsed, drawerWidth, collapse
                     );
                 }
             } catch {
-                // Preserve the last count on temporary network errors.
+                // Preserve the previous count.
+            } finally {
+                busy=false;
+                if (active && queued) { queued=false; void refreshCount(); }
             }
         };
 
@@ -172,6 +203,7 @@ export default function Sidebar({ collapsed, setCollapsed, drawerWidth, collapse
         );
 
         window.addEventListener("focus", refreshCount);
+        document.addEventListener("visibilitychange", refreshCount);
 
         return () => {
             active = false;
@@ -181,8 +213,9 @@ export default function Sidebar({ collapsed, setCollapsed, drawerWidth, collapse
                 "cashier-approvals-updated", refreshCount
             );
             window.removeEventListener("focus", refreshCount);
+            document.removeEventListener("visibilitychange", refreshCount);
         };
-    }, [approvalUserId, approvalRole, approvalBranchId, pathname]);
+    }, [approvalUserId, approvalRole, approvalBranchId]);
 
 
     // Interactive state: open/closed sections
@@ -453,7 +486,7 @@ export default function Sidebar({ collapsed, setCollapsed, drawerWidth, collapse
                             <Collapse in={collapsed ? true : isOpen} timeout="auto" unmountOnExit={false}>
                                 <List disablePadding>
                                     {section.items.map((item) => {
-                                        const isActive = pathname === item.href || (item.href !== "/dashboard" && pathname.startsWith(item.href + "/"));
+                                        const isActive = going ? going === item.href : pathname === item.href || (item.href !== "/dashboard" && pathname.startsWith(item.href + "/"));
 
                                         return (
                                             <ListItem key={item.name} disablePadding sx={{ mb: 0.25 }}>
@@ -461,6 +494,11 @@ export default function Sidebar({ collapsed, setCollapsed, drawerWidth, collapse
                                                     <ListItemButton
                                                         component={Link}
                                                         href={item.href}
+                                                        prefetch={false}
+                                                        aria-busy={going === item.href}
+                                                        onNavigate={e => guardNavigation(e,item.href,
+                                                            window.location.pathname + window.location.search + window.location.hash,
+                                                            navTarget,setGoing)}
                                                         sx={{
                                                             minHeight: 38,
                                                             borderRadius: 0,
@@ -491,7 +529,9 @@ export default function Sidebar({ collapsed, setCollapsed, drawerWidth, collapse
                                                             }}
                                                         >
                                                             <Box sx={{ position: "relative", display: "flex" }}>
-                                                                <item.icon size={18} strokeWidth={isActive ? 2.4 : 1.9} />
+                                                                {going === item.href ?
+                  <Box role="status" aria-label={"Loading "+item.name} sx={{fontSize:18,lineHeight:1}}>…</Box>
+                  : <item.icon size={18} strokeWidth={isActive ? 2.4 : 1.9} />}
                                                                 {collapsed &&
                                                                     item.moduleKey === "cashier-approvals" &&
                                                                     pendingApprovalCount > 0 && (

@@ -23,12 +23,14 @@ export default async function SaleListPage() {
                 items: { some: { productId: { not: null } } },
                 ...(bid !== null ? { branchId: bid } : {})
             },
-            include: {
+            select: {
+                id:true, bookingNumber:true, bookingDate:true, customerId:true, branchId:true, notes:true,
                 customer: { select: { id: true, name: true, phone: true, address: true } },
                 branch: { select: { id: true, name: true, code: true } },
                 items: {
                     where: { productId: { not: null } },
-                    include: {
+                    select: {
+                        id:true, quantity:true, unitPrice:true, discount:true, totalPrice:true,
                         product: { select: { id: true, name: true, sku: true } }
                     }
                 }

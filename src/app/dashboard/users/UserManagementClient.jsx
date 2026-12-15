@@ -36,7 +36,6 @@ const MODULES = [
     { key: "customers", label: "Account Management", icon: Users, actions: ["view", "create", "edit", "delete"] },
     { key: "measurements", label: "Measurements", icon: Ruler, actions: ["view", "create", "edit", "delete"] },
     { key: "bookings", label: "Bookings", icon: Calendar, actions: ["view", "create", "edit", "delete", "receive_cash"] },
-    { key: "analytics", label: "Analytics", icon: BarChart3, actions: ["view"] },
     { key: "analytics-v2", label: "Analytics V2 (both branches)", icon: BarChart3, actions: ["view"] },
     { key: "sale-list", label: "Sale History", icon: ClipboardList, actions: ["view"] },
     { key: "sale-returns", label: "Sale Returns", icon: RotateCcw, actions: ["view", "create", "edit", "delete"] },

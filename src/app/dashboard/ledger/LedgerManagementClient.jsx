@@ -355,6 +355,7 @@ export default function LedgerManagementClient({
 
     // Fetch ledger entries based on current filters, page, and limit
     useEffect(() => {
+        const controller = new AbortController();
         const fetchEntries = async () => {
             setLoading(true);
             try {
@@ -370,23 +371,29 @@ export default function LedgerManagementClient({
                 if (dateTo) params.append("dateTo", dateTo);
                 if (selectedBranchId && selectedBranchId !== "ALL") params.append("branchId", selectedBranchId);
 
-                const res = await fetch(`/api/ledger?${params.toString()}`);
+                const res = await fetch(`/api/ledger?${params.toString()}`, {
+                    signal:controller.signal, cache:"no-store",
+                    headers:{"X-Grace-Compact":"1"}
+                });
                 if (!res.ok) throw new Error("Failed to fetch ledger entries");
                 
                 const data = await res.json();
+                if (controller.signal.aborted) return;
                 setEntries(data.entries);
                 setTotalCount(data.totalCount);
                 setTotals(data.totals);
                 setInitialBalance(data.initialBalance);
             } catch (err) {
+                if (controller.signal.aborted) return;
                 console.error(err);
                 setError("Failed to load ledger data");
             } finally {
-                setLoading(false);
+                if (!controller.signal.aborted) setLoading(false);
             }
         };
 
         fetchEntries();
+        return () => controller.abort();
     }, [page, limit, debouncedSearch, debouncedName, debouncedFatherName, debouncedPhone, filterCustomer?.id, dateFrom, dateTo, selectedBranchId, refetchTrigger]);
 
     // Reset page to 1 on filter changes

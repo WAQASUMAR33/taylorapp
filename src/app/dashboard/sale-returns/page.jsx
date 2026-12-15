@@ -28,7 +28,7 @@ export default async function SaleReturnsPage() {
     }
 
     const bid = getScopedBranchId(session);
-    const [returns, customers, products, banks, allBranches] = await Promise.all([
+    const [returns, allBranches] = await Promise.all([
         prisma.sale_return.findMany({
             where: bid !== null ? { branchId: bid } : undefined,
             include: {
@@ -42,19 +42,6 @@ export default async function SaleReturnsPage() {
                 }
             },
             orderBy: { returnDate: "desc" }
-        }),
-        prisma.customer.findMany({
-            select: { id: true, name: true, phone: true, address: true, fatherName: true, measurementNo: true },
-            orderBy: { name: "asc" }
-        }),
-        prisma.product.findMany({
-            select: { id: true, name: true, sku: true, unitPrice: true },
-            orderBy: { name: "asc" }
-        }),
-        prisma.bank.findMany({
-            where: { isActive: true },
-            select: { id: true, name: true },
-            orderBy: { name: "asc" }
         }),
         prisma.branch.findMany({
             where: { isActive: true },
@@ -79,10 +66,7 @@ export default async function SaleReturnsPage() {
         }))
     }));
 
-    const serializedProducts = products.map(p => ({
-        ...p,
-        unitPrice: p.unitPrice ? parseFloat(p.unitPrice.toString()) : 0
-    }));
+
 
     return (
         <Box sx={{ width: "100%" }}>
@@ -106,11 +90,11 @@ export default async function SaleReturnsPage() {
                 </Box>
             </Box>
 
-            <SaleReturnsClient 
-                initialReturns={serializedReturns} 
-                customers={customers} 
-                products={serializedProducts} 
-                banks={banks} 
+            <SaleReturnsClient
+                initialReturns={serializedReturns}
+
+
+
                 branches={filterBranches(session, allBranches)}
             />
         </Box>

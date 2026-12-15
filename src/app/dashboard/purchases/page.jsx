@@ -1,6 +1,26 @@
 export const dynamic = "force-dynamic";
 
 import prisma from "@/lib/prisma";
+import {getServerSession} from "next-auth";
+import {authOptions} from "@/lib/auth";
+import {checkPermission} from "@/lib/permissions";
+
+async function loadSuppliers() {
+    "use server";
+    const session = await getServerSession(authOptions);
+    const id = Number(session?.user?.id);
+    if (!Number.isSafeInteger(id) || id <= 0) throw new Error("Sign in required");
+    const actor = await prisma.user.findUnique({
+        where:{id}, select:{role:true,isActive:true,permissions:true}
+    });
+    if (!actor?.isActive || !checkPermission(actor,"purchases","view") ||
+        !checkPermission(actor,"purchases","create")) throw new Error("Purchase access required");
+    const rows = await prisma.customer.findMany({
+        orderBy:{name:"asc"},
+        select:{id:true,name:true,phone:true,accountCategory:{select:{name:true}}}
+    });
+    return rows.map(s=>({id:s.id,name:s.name,phone:s.phone||null,category:s.accountCategory?.name||null}));
+}
 import PurchaseManagementClient from "./PurchaseManagementClient";
 import { Container, Box, Typography } from "@mui/material";
 import { ShoppingCart } from "lucide-react";
@@ -13,12 +33,6 @@ export default async function PurchasesPage() {
     // Fetch products for the purchase form
     const products = await prisma.product.findMany({
         orderBy: { name: "asc" },
-    });
-
-    // Fetch all customers as potential suppliers
-    const suppliers = await prisma.customer.findMany({
-        orderBy: { name: "asc" },
-        include: { accountCategory: { select: { name: true } } },
     });
 
     // Fetch banks
@@ -40,7 +54,7 @@ export default async function PurchasesPage() {
                     bank: true
                 }
             },
-            supplierRel: true
+            supplierRel: {select:{id:true,name:true}}
         },
         orderBy: { createdAt: "desc" },
     });
@@ -53,13 +67,6 @@ export default async function PurchasesPage() {
         materialCost: p.materialCost ? p.materialCost.toString() : "0",
         costPrice: p.costPrice ? p.costPrice.toString() : "0",
         unitPrice: p.unitPrice ? p.unitPrice.toString() : "0",
-    }));
-
-    const serializedSuppliers = suppliers.map(s => ({
-        id: s.id,
-        name: s.name,
-        phone: s.phone || null,
-        category: s.accountCategory?.name || null,
     }));
 
     const serializedBanks = banks.map(b => ({
@@ -134,7 +141,7 @@ export default async function PurchasesPage() {
             <Box sx={{ px: 3 }}>
                 <PurchaseManagementClient
                     products={serializedProducts}
-                    suppliers={serializedSuppliers}
+                    loadSuppliers={loadSuppliers}
                     banks={serializedBanks}
                     initialPurchases={serializedPurchases}
                 />

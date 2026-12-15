@@ -3,6 +3,7 @@
 import { formatMoney } from "@/lib/formatMoney.mjs";
 
 import Link from "next/link";
+import { checkPermission } from "@/lib/permissions";
 import { useState, useCallback, useEffect } from "react";
 import {
     Users,
@@ -104,7 +105,7 @@ function StatCard({ title, value, icon: Icon, gradient, shadowColor, href, subti
                 },
             }}
         >
-            <CardActionArea component={Link} href={href} sx={{ height: "100%", borderRadius: 0 }}>
+            <CardActionArea {...(href ? {component:Link,href,prefetch:false} : {component:"div",disabled:true})} sx={{ height: "100%", borderRadius: 0 }}>
                 <CardContent sx={{ p: 2.5 }}>
                     <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", mb: 2 }}>
                         <Box
@@ -169,7 +170,7 @@ function StatCard({ title, value, icon: Icon, gradient, shadowColor, href, subti
                             <Typography variant="caption" sx={{ color: "#64748B", fontSize: "0.75rem" }}>
                                 {subtitle}
                             </Typography>
-                            <ChevronRight size={14} color="#94A3B8" />
+                            {href && <ChevronRight size={14} color="#94A3B8" />}
                         </Box>
                     )}
                 </CardContent>
@@ -554,7 +555,7 @@ export default function DashboardClient({ statsData, recentOrders, session, bran
             value: `Rs. ${formatMoney(Number(currentStats.revenue || 0))}`,
             icon: TrendingUp,
             gradient: "linear-gradient(135deg, #10B981 0%, #059669 100%)",
-            href: "/dashboard/analytics",
+            href: checkPermission(session, "analytics-v2", "view") ? "/dashboard/analytics-v2" : null,
             subtitle: "Month to date revenue",
             badgeText: "Financial",
         },

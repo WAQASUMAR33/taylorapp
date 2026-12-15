@@ -52,7 +52,7 @@ const PAYMENT_METHODS = [
     { value: "ONLINE", label: "Online" },
 ];
 
-export default function PurchaseManagementClient({ initialPurchases, suppliers, products, banks }) {
+export default function PurchaseManagementClient({ initialPurchases, loadSuppliers, products, banks }) {
     const { data: session } = useSession();
     const isAdmin = String(session?.user?.role || "").trim().toUpperCase() === "ADMIN" || Boolean(session?.user?.isAdmin);
     const canView = isAdmin || checkPermission(session, "purchases", "view");
@@ -100,7 +100,23 @@ export default function PurchaseManagementClient({ initialPurchases, suppliers, 
 
     /* ── handlers ─────────────────────────────────────── */
 
-    const handleOpen = () => { resetForm(); setOpen(true); };
+    const [suppliers,setSuppliers] = useState([]);
+    const [supplierBusy,setSupplierBusy] = useState(false);
+    const [supplierFailed,setSupplierFailed] = useState(false);
+    const fetchSuppliers = async () => {
+        if (supplierBusy) return;
+        setSupplierBusy(true);
+        setSupplierFailed(false);
+        setSuppliers([]);
+        try { setSuppliers(await loadSuppliers()); }
+        catch { setSupplierFailed(true); }
+        finally { setSupplierBusy(false); }
+    };
+    const handleOpen = () => {
+        resetForm();
+        setOpen(true);
+        void fetchSuppliers();
+    };
     const handleClose = () => { if (!loading) { setOpen(false); resetForm(); } };
 
     // Items
@@ -224,7 +240,7 @@ export default function PurchaseManagementClient({ initialPurchases, suppliers, 
                 <Button
                     variant="contained"
                     startIcon={<Plus size={18} />}
-                    onClick={handleOpen}
+                    onClick={handleOpen} disabled={!canCreate || supplierBusy}
                     sx={{ borderRadius: 2, textTransform: "none", fontWeight: 600, px: 3 }}
                 >
                     New Purchase
@@ -339,7 +355,7 @@ export default function PurchaseManagementClient({ initialPurchases, suppliers, 
                         </Alert>
                     )}
 
-                    {/* ── Row 1: Invoice | Supplier | Date ── */}
+                    {supplierFailed && <Alert severity="error" action={<Button type="button" onClick={fetchSuppliers}>Retry</Button>}>Could not load suppliers. Check your purchase permissions or try again.</Alert>}
                     <Grid container spacing={2} sx={{ mb: 3 }}>
                         <Grid size={{ xs: 4 }}>
                             <TextField
@@ -353,6 +369,8 @@ export default function PurchaseManagementClient({ initialPurchases, suppliers, 
                         <Grid size={{ xs: 4 }}>
                             <Autocomplete
                                 size="small"
+                                loading={supplierBusy}
+                                disabled={supplierBusy || supplierFailed}
                                 options={suppliers || []}
                                 getOptionLabel={(o) => o.name || ""}
                                 filterOptions={(opts, { inputValue }) => {
@@ -378,7 +396,7 @@ export default function PurchaseManagementClient({ initialPurchases, suppliers, 
                                     </li>
                                 )}
                                 renderInput={(params) => (
-                                    <TextField {...params} label="Supplier / Account" required variant="outlined" />
+                                    <TextField {...params} label={supplierBusy ? "Loading suppliers…" : "Supplier / Account"} required variant="outlined" />
                                 )}
                             />
                         </Grid>

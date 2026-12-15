@@ -245,17 +245,15 @@ export default async function BookingsPage(props) {
     const session = await getServerSession(authOptions);
     const isAdmin = session?.user?.role === "ADMIN";
     const userBranchId = session?.user?.branchId;
+    const loadBranch = async () => {
     const allBranches = await getBranches();
     const branches = isAdmin ? allBranches : allBranches.filter((b) => b.id === parseInt(userBranchId));
     const initialBranchFilter = userBranchId || (branches[0]?.id || null);
 
-    const [bookings, customers, products, employees, stitchingOptions, banks] = await Promise.all([
-        getBookings(initialBranchFilter),
-        getCustomers(), // Customers are shared across all branches for all user roles
-        getProducts(session),
-        getStaffCustomers(),
-        getStitchingOptions(),
-        getBanks(),
+    return {branches, bookings:await getBookings(initialBranchFilter)};
+    };
+    const [{branches,bookings},customers,products,employees,stitchingOptions,banks] = await Promise.all([
+        loadBranch(), getCustomers(), getProducts(session), getStaffCustomers(), getStitchingOptions(), getBanks()
     ]);
 
     return (
