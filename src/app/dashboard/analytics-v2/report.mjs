@@ -164,6 +164,10 @@ export function build({saved=new Map(),roster=saved,bookings,receipts,allocation
       if(left>0&&!closed&&!['CANCELLED','RETURNED'].includes(i.itemStatus)){
         const out=i.itemStatus==='DELIVERED';
         o.open ||= !out; o.delivered ||= out;
+        if(!out&&o.age>30){
+          if(p)o.waitProducts=(o.waitProducts||0)+1;
+          else o.waitSuits=(o.waitSuits||0)+left;
+        }
         active.push({i,out,p});
       }
     }

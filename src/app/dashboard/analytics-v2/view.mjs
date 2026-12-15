@@ -1,3 +1,4 @@
+import {selectOld,oldList,printOld} from "./oldOrders.mjs";
 import {paymentGuide} from "./guide.mjs";
 import {correctionBody,saveCorrection} from "./correction.mjs";
 import {summarize,shift,total} from './totals.mjs';
@@ -15,7 +16,7 @@ const labels={
  sales:'Sales',received:pair('Received','وصولی'),profit:pair('Net profit','خالص منافع'),
  expense:pair('Expenses','اخراجات'),udhar:pair('Udhar','بقایا ادھار'),shop:pair('At shop','دکان پر باقی'),
  newDebt:pair('New Udhar','نیا ادھار'),recovery:pair('Recovered','ادھار وصول'),
- active:pair('Active Orders','جاری آرڈر'),old:'Old orders',review:pair('Check bookings','بکنگ چیک کریں'),history:pair('Delivery dates missing','تاریخ نامعلوم'),
+ active:pair('Active Orders','جاری آرڈر'),old:pair('Old orders','پرانے آرڈر'),review:pair('Check bookings','بکنگ چیک کریں'),history:pair('Delivery dates missing','تاریخ نامعلوم'),
  orders:'Bookings',pending:'Pending orders',done:'Delivered',
  p:'Product',s:'Stitching'
 };
@@ -225,6 +226,7 @@ export function mount(root,data,refresh,filters={},simulate){
       return '<details><summary>'+cells(values)+'</summary><div class="extraInfo">'+more.filter(x=>x[1]!==''&&x[1]!=null).map(([l,v])=>'<span><small>'+l+'</small><bdi>'+esc(v)+'</bdi></span>').join('')+'</div></details>';
     }).join('')+'</div>';
  }
+ let oldMatches=[];
  function show(k){
   reportKey=k;
   const z=stats,d=root.querySelector('dialog');
@@ -238,6 +240,12 @@ export function mount(root,data,refresh,filters={},simulate){
       [...byBranch,[branch||'Total / کل',z]].map(([code,a])=>[code,fmt(net(a)==null?null:a.pp),fmt(net(a)==null?null:a.sp),fmt(a.expense),breakdown(a)]))+
     (z.partial?'<small>* Partial / نامکمل</small>':''):'';
 
+  d.classList.toggle('goPanel',k==='old');
+  d.querySelectorAll('.goFilter,.goPrint').forEach(el=>el.remove());
+  if(k==='old'){
+    d.querySelector('input').placeholder='Search booking, name, phone or measurement #';
+    d.querySelector('.tools').insertAdjacentHTML('beforeend','<select class="goFilter" aria-label="Balance status"><option value="">All balances</option><option>Paid</option><option>Balance due</option><option>Check balance</option></select>'+button('oldPrint','Print list / پرنٹ','goPrint'));
+  }
   d.querySelector('select').hidden=k!=='old';
   d.querySelector('select').value='30';d.querySelector('input').value='';limit=100;
   cols=['Booking','Customer','Phone','Measure #','Branch','Date','Days','Status','Bill','Paid','Udhar','At shop','Note'];
@@ -398,6 +406,13 @@ export function mount(root,data,refresh,filters={},simulate){
   finally{saving=false}
  }
  function results(){
+  if(reportKey==='old'){
+    const panel=root.querySelector('dialog');
+    oldMatches=selectOld(stats.old,panel.querySelector('select').value,panel.querySelector('input').value,panel.querySelector('.goFilter').value);
+    panel.querySelector('.results').innerHTML=oldList(oldMatches,limit)+(oldMatches.length>limit?button('more','Show more / مزید'):'');
+    panel.querySelector('.goPrint').disabled=!oldMatches.length;
+    return;
+  }
   const d=root.querySelector('dialog'),q=d.querySelector('input').value.toLowerCase().trim(),age=d.querySelector('select');
   if(reviewing){d.querySelector('.results').innerHTML=checkList(q);return}
   if(investigating){
@@ -435,6 +450,7 @@ export function mount(root,data,refresh,filters={},simulate){
   }
   if(e.type==='input'&&e.target.type==='search'){limit=100;results();return}
   if(e.type==='change'){
+    if(e.target.matches('.goFilter')){limit=100;results();return}
     if(e.target.id==='branch'){branch=e.target.value;draw()}
     else if(e.target.id==='chart'){chart=Number(e.target.value);plot()}
     else if(e.target.matches('select[aria-label="Minimum age"]')){limit=100;results()}
@@ -447,6 +463,10 @@ export function mount(root,data,refresh,filters={},simulate){
     from=f.from.value;to=f.to.value;draw();return;
   }
   if(e.type!=='click'||!k)return;
+  if(k==='oldPrint'&&reportKey==='old'){
+    const d=root.querySelector('dialog');
+    return printOld(oldMatches,[today,branch||'All branches','Over '+d.querySelector('select').value+' days',d.querySelector('.goFilter').value||'All balances',d.querySelector('input').value.trim()].filter(Boolean).join(' · '));
+  }
   if(k.startsWith('focusBranch')){branch=filterCodes[Number(k.slice(11))]||'';draw();root.querySelector('.branchCompare')?.scrollIntoView?.({block:'nearest'});return}
   if(k.startsWith('range')){[,from,to]=presets[Number(k.slice(-1))];draw()}
   else if(k==='refresh'&&refresh)refresh();
@@ -458,6 +478,16 @@ export function mount(root,data,refresh,filters={},simulate){
  const types=['click','input','change','submit'];
  draw();types.forEach(t=>root.addEventListener(t,handle));
  if(data.demo&&data.owner.length)show('owner');
+ const keep=filters.oldQueue;
+ delete filters.oldQueue;
+ if(keep){
+   show('old');
+   const d=root.querySelector('dialog');
+   d.querySelector('input').value=keep.search;
+   d.querySelector('select').value=keep.days;
+   d.querySelector('.goFilter').value=keep.kind;
+   limit=keep.limit;results();d.scrollTop=keep.scroll;
+ }
  const prior=filters.receiptReview;
  delete filters.receiptReview;
  const saved=filters.savedReceipt;
@@ -488,5 +518,6 @@ export function mount(root,data,refresh,filters={},simulate){
          ticket=>ticket.dataset.ticket).filter(id=>id!==String(filters.savedReceipt))
      };
    }
+   if(reportKey==='old'&&dialog?.open)filters.oldQueue={search:dialog.querySelector('input').value,days:dialog.querySelector('select').value,kind:dialog.querySelector('.goFilter').value,limit,scroll:dialog.scrollTop};
    Object.assign(filters,{from,to,branch,chart});types.forEach(t=>root.removeEventListener(t,handle));root.replaceChildren()};
 }
