@@ -209,7 +209,9 @@ export async function resolveLedgerClassification(
         allocations.map(a => [a.receivingId, a])
     );
 
-    const directOnly = directWrite && wholeBooking(booking.id) && !allocations.length &&
+    const directOnly = directWrite && !allocations.length &&
+        (wholeBooking(booking.id) || (currentDiscount > 0 &&
+            receipts.every(r => cents(r.unclassifiedReceivingAmount) === 0))) &&
         receipts.every(r => r.classificationVersion === 2 &&
             ["Advance", "Receiving"].includes(r.source));
     let needsReplay = false;
@@ -305,7 +307,37 @@ export async function resolveLedgerClassification(
     }
 
     try {
-        const verification = await verifyReturnPayments(tx, booking, {
+        // Legacy owner changes sometimes moved the booking itself. Reconstruct
+        // the two roles for verification only. Never update either account.
+        let verificationBooking = booking;
+        const moves = receipts.filter(r => r.source === "TRANSFER");
+        if (directWrite && !booking.billingCustomerId && !allocations.length &&
+            moves.length === 2 && moves.some(r => cents(r.amount) > 0)) {
+            const old = moves.find(r => r.customerId !== booking.customerId);
+            const dest = moves.find(r => r.customerId === booking.customerId);
+            if (!old || !dest || old.id >= dest.id ||
+                moves.some(r => r.paymentMode !== "CASH" || r.voidedAt ||
+                    r.branchId !== booking.branchId || cents(r.amount) <= 0) ||
+                receipts.some(r => r.source !== "TRANSFER" &&
+                    (r.customerId === booking.customerId ? r.id <= dest.id :
+                     r.customerId !== old.customerId || r.id >= old.id)) ||
+                await tx.ledgerpaymentallocation.count({
+                    where: { receivingId: { in: receipts.map(r => r.id) } }
+                })) return rejectClassification("UNVERIFIED_OWNER_CHANGE");
+            const links = await tx.ledgerentry.findMany({
+                where: {receivingId: {in: [old.id, dest.id]}}
+            });
+            const ref = "#" + (booking.bookingNumber || booking.id);
+            if (links.length !== 2 || links.some(e => e.receivingVoidId != null ||
+                e.description?.split(" (")[0] !==
+                (e.receivingId === old.id ? "Advance Payment Reversal: " : "Advance Payment: ") + ref))
+                return rejectClassification("UNVERIFIED_OWNER_CHANGE");
+            // Existing verifier also checks original cash entries, exact amounts,
+            // branches, reversal debit, destination credit and cumulative paid.
+            verificationBooking = {...booking, customerId:old.customerId,
+                billingCustomerId:booking.customerId};
+        }
+        const verification = await verifyReturnPayments(tx, verificationBooking, {
             excludeReceivingId: receivingId,
             classificationOnly: true
         });
