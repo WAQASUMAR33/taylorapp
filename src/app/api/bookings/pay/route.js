@@ -1,3 +1,4 @@
+import { wholeBooking, wholeInput, divideLine } from "@/lib/wholeRupees.mjs";
 import { saveDirectReceivingClassification } from "@/lib/saveDirectReceivingClassification";
 import { allocateLedgerPayment } from "@/lib/allocateLedgerPayment";
 import { planBranchPayment } from "@/lib/planBranchPayment";
@@ -157,6 +158,12 @@ export async function POST(req) {
                 .map(id => bookings.find(b => b.id === id))
                 .filter(Boolean);
 
+            if (bookings.every(b => wholeBooking(b.id)) &&
+                (![paymentAmount, discountAmount].every(wholeInput) ||
+                 (bookingAllocations || []).some(a => !wholeInput(a.paymentAmount) || !wholeInput(a.discountAmount)))) {
+                throw new Error("Enter payments and discounts in whole rupees.");
+            }
+
             // Build allocation map: bookingId -> { paymentAmount, discountAmount, itemsDelivery }
             const allocationMap = new Map();
 
@@ -251,6 +258,9 @@ export async function POST(req) {
                 const booking = orderedBookings.find(b => b.id === id);
                 const discount = Number(alloc.discountAmount);
                 const remaining = Number(booking.remainingAmount);
+                if (wholeBooking(id) && (!wholeInput(discount) || !wholeInput(alloc.paymentAmount))) {
+                    throw new Error("Pay older fractional balances separately from new bookings.");
+                }
 
                 if (!Number.isFinite(discount) ||
                     discount < 0 ||
@@ -355,25 +365,11 @@ export async function POST(req) {
                             });
                         } else {
                             const remainingQty = originalQty - delNow;
-                            const ratio = delNow / originalQty;
-                            const originalTotalPrice = Number(item.totalPrice);
-                            const originalDiscount = Number(item.discount || 0);
-
-                            const delTotalPrice = Math.round(
-                                originalTotalPrice * ratio * 100
-                            ) / 100;
-
-                            const remTotalPrice = Math.round(
-                                (originalTotalPrice - delTotalPrice) * 100
-                            ) / 100;
-
-                            const deliveredDiscount = Math.round(
-                                originalDiscount * ratio * 100
-                            ) / 100;
-
-                            const remainingDiscount = Math.round(
-                                (originalDiscount - deliveredDiscount) * 100
-                            ) / 100;
+                            const whole = wholeBooking(booking.id);
+                            const [delTotalPrice, remTotalPrice] = divideLine(
+                                item.totalPrice, originalQty, delNow, whole);
+                            const [deliveredDiscount, remainingDiscount] = divideLine(
+                                item.discount || 0, originalQty, delNow, whole);
 
                             await tx.booking_item.update({
                                 where: { id: item.id },

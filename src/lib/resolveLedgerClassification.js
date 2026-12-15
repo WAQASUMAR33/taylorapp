@@ -1,3 +1,4 @@
+import { wholeBooking } from "@/lib/wholeRupees.mjs";
 import { neutralEdit, directPlan, savePlan } from "./receivingReconcile.mjs";
 import { verifyReturnPayments } from "@/lib/verifyReturnPayments";
 import { classifyLedgerPayment } from "./classifyLedgerPayment.mjs";
@@ -208,7 +209,7 @@ export async function resolveLedgerClassification(
         allocations.map(a => [a.receivingId, a])
     );
 
-    const directOnly = directWrite && !allocations.length &&
+    const directOnly = directWrite && wholeBooking(booking.id) && !allocations.length &&
         receipts.every(r => r.classificationVersion === 2 &&
             ["Advance", "Receiving"].includes(r.source));
     let needsReplay = false;

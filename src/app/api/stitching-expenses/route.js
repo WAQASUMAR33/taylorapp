@@ -1,3 +1,4 @@
+import { wholeInput } from "@/lib/wholeRupees.mjs";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -60,6 +61,9 @@ export async function POST(req) {
         const body = await req.json();
         const { titleId, date, amount, description, branchId } = body;
 
+        if (!wholeInput(amount) || Number(amount) <= 0) {
+            return NextResponse.json({ error: "Enter whole rupees only. Refresh the form and check the total." }, { status: 400 });
+        }
         if (!titleId || !date || !amount) {
             return NextResponse.json(
                 { error: "Title, date, and amount are required" },

@@ -1,4 +1,5 @@
 "use client";
+import { lineRupees, wholeInput } from "@/lib/wholeRupees.mjs";
 
 import { formatMoney } from "@/lib/formatMoney.mjs";
 
@@ -89,7 +90,10 @@ export default function PurchaseManagementClient({ initialPurchases, suppliers, 
         setError("");
     };
 
-    const calcItemTotal = (item) => (parseFloat(item.quantity) || 0) * (parseFloat(item.costPrice) || 0);
+    const calcItemTotal = (item) => {
+        try { return lineRupees(item.costPrice, item.quantity); }
+        catch { return 0; }
+    };
     const calcGrandTotal = () => formData.items.reduce((s, i) => s + calcItemTotal(i), 0);
     const calcTotalPaid = () => formData.payments.reduce((s, p) => s + (parseFloat(p.amount) || 0), 0);
     const calcBalance = () => calcGrandTotal() - calcTotalPaid();
@@ -118,6 +122,7 @@ export default function PurchaseManagementClient({ initialPurchases, suppliers, 
     const handleAddPayment = () => setFormData(p => ({ ...p, payments: [...p.payments, { amount: "", method: "CASH", date: new Date().toISOString().split("T")[0], notes: "" }] }));
     const handleRemovePayment = (i) => setFormData(p => ({ ...p, payments: p.payments.filter((_, idx) => idx !== i) }));
     const handlePaymentChange = (index, field, value) => {
+        if (field === "amount" && !wholeInput(value)) return;
         setFormData(prev => {
             const payments = [...prev.payments];
             payments[index] = { ...payments[index], [field]: value };
@@ -139,7 +144,7 @@ export default function PurchaseManagementClient({ initialPurchases, suppliers, 
                     productId: parseInt(item.productId),
                     quantity: parseFloat(item.quantity),
                     unitCost: parseFloat(item.costPrice).toString(),
-                    totalCost: (parseFloat(item.quantity) * parseFloat(item.costPrice)).toString(),
+                    totalCost: calcItemTotal(item).toString(),
                 })),
                 payments: formData.payments.map(p => ({ ...p, amount: p.amount.toString() })),
             };

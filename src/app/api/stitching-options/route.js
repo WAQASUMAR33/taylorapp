@@ -1,3 +1,4 @@
+import { wholeInput } from "@/lib/wholeRupees.mjs";
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 
@@ -16,6 +17,9 @@ export async function GET() {
 export async function POST(req) {
     try {
         const { name, price, stitching_cost, material_cost } = await req.json();
+        if (![price, stitching_cost, material_cost].every(wholeInput)) {
+            return NextResponse.json({ error: "Enter whole rupees only. Refresh the form and check the total." }, { status: 400 });
+        }
         if (!name || price === undefined || price === null) {
             return NextResponse.json({ error: "Name and price are required" }, { status: 400 });
         }

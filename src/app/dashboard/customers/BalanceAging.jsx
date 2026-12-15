@@ -12,7 +12,7 @@ import {
 
 const money = value => Number(value || 0).toLocaleString(
     "en-PK", {
-        minimumFractionDigits: 2,
+        minimumFractionDigits: 0,
         maximumFractionDigits: 2
     }
 );

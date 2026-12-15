@@ -1,3 +1,4 @@
+import { wholeBooking } from "@/lib/wholeRupees.mjs";
 import { protectReturnedBooking } from "@/lib/protectReturnedBooking";
 import prisma from "@/lib/prisma";
 import { NextResponse } from "next/server";
@@ -146,6 +147,9 @@ export async function POST(req) {
                 const capacity = Math.round(Number(b.remainingAmount) * 100);
                 const cents = Math.min(requestedCents, Math.max(0, capacity));
 
+                if (wholeBooking(b.id) && cents % 100) {
+                    throw new Error("Use whole rupees for new booking transfers.");
+                }
                 if (cents > 0) {
                     allocations.push({
                         bookingId: b.id,

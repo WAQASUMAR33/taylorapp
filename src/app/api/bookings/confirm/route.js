@@ -1,3 +1,4 @@
+import { wholeBooking, wholeInput } from "@/lib/wholeRupees.mjs";
 import { deductBookingStock } from "@/lib/bookingStockGuard";
 import { saveDirectReceivingClassification } from "@/lib/saveDirectReceivingClassification";
 import { enforceDrWarning, drWarningResponse } from "@/lib/checkDrBalance";
@@ -143,6 +144,9 @@ export async function POST(req) {
                 throw new Error("Booking not found");
             }
 
+            if (wholeBooking(booking.id) && ![advanceAmount, cashAmount, bankAmount].every(wholeInput)) {
+                throw new Error("Enter payments in whole rupees.");
+            }
             if (booking.isConfirmed) {
                 throw new Error(`Booking #${booking.bookingNumber} has already been confirmed by cashier.`);
             }

@@ -149,6 +149,9 @@ export async function POST(req) {
                 throw new Error("Settlement direction does not match outstanding balance");
             }
 
+            if (!amount.isInteger() && !amount.eq(balances.netOutstanding)) {
+                throw new Error("Use whole rupees unless clearing an exact older balance.");
+            }
             if (amount.gt(balances.netOutstanding)) {
                 throw new Error("Settlement exceeds net outstanding amount");
             }

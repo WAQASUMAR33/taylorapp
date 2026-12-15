@@ -1,3 +1,4 @@
+import { wholeBooking, wholeInput } from "@/lib/wholeRupees.mjs";
 import { enforceWalkInRefund } from "@/lib/walkInCustomer";
 import { canSubmitSaleReturn } from "@/lib/saleReturnPermissions";
 import { NextResponse } from "next/server";
@@ -46,6 +47,9 @@ export async function POST(req) {
         }
 
         const body = await req.json();
+        if (wholeBooking(body.bookingId) && !wholeInput(body.cashRefundAmount)) {
+            return NextResponse.json({ error: "Enter refund in whole rupees." }, {status: 400});
+        }
 
         const branchId = writeBranchId(
             session, body.branchId

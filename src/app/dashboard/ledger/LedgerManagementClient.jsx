@@ -1,4 +1,5 @@
 "use client";
+import { wholeInput } from "@/lib/wholeRupees.mjs";
 
 import { formatMoney } from "@/lib/formatMoney.mjs";
 
@@ -1190,7 +1191,7 @@ export default function LedgerManagementClient({
                                 type="number"
                                 required
                                 value={formData.amount}
-                                onChange={(e) => setFormData(p => ({ ...p, amount: e.target.value }))}
+                                onChange={(e) => { if (wholeInput(e.target.value)) setFormData(p => ({ ...p, amount: e.target.value })); }}
                                 variant="outlined"
                                 InputProps={{
                                     startAdornment: <InputAdornment position="start">Rs.</InputAdornment>,

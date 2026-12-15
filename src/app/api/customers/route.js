@@ -152,6 +152,7 @@ export async function POST(req) {
                             ? (balance ?? 0) : 0);
 
                     const parsed = parseOpeningBalance(value);
+                    if (!parsed.isInteger()) throw new Error("Enter opening balance in whole rupees.");
 
                     if (!parsed.isZero()) {
                         await setCustomerOpeningBalance(tx, {

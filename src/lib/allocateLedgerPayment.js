@@ -1,3 +1,4 @@
+import { wholeBooking } from "@/lib/wholeRupees.mjs";
 import { resolveLedgerClassification } from "@/lib/resolveLedgerClassification";
 import { preventDuplicateBookingPayment } from "@/lib/preventDuplicateBookingPayment";
 export async function allocateLedgerPayment(tx, {
@@ -120,9 +121,9 @@ export async function allocateLedgerPayment(tx, {
         );
 
         const branchBudget = budgets.get(booking.branchId) || 0;
-        const applied = Math.min(
-            remaining, outstanding, branchBudget
-        );
+        const available = Math.min(remaining, outstanding, branchBudget);
+        // Fractional legacy credit stays on its account instead of being lost.
+        const applied = wholeBooking(booking.id) ? available - available % 100 : available;
 
         if (applied <= 0) continue;
 

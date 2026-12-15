@@ -1,3 +1,4 @@
+import { wholeBooking, wholeInput, divideLine } from "@/lib/wholeRupees.mjs";
 import { saveDirectReceivingClassification } from "@/lib/saveDirectReceivingClassification";
 import { allocateLedgerPayment } from "@/lib/allocateLedgerPayment";
 import { planBranchPayment } from "@/lib/planBranchPayment";
@@ -72,6 +73,9 @@ export async function POST(req) {
                 throw new Error("Booking not found");
             }
 
+            if (wholeBooking(booking.id) && ![discount, cashReceived].every(wholeInput)) {
+                throw new Error("Enter cash and discount in whole rupees.");
+            }
             if (!isAdmin) {
                 const ownBranchId = Number(session.user.branchId);
                 if (!Number.isInteger(ownBranchId) || ownBranchId <= 0 ||
@@ -152,25 +156,11 @@ export async function POST(req) {
                     // Split item:
                     // A. Update original item's quantity to qtyRemaining - qtyToDeliver
                     const newQtyOriginal = originalQty - qtyToDeliver;
-                    const ratio = qtyToDeliver / originalQty;
-                    const itemDiscountTotal = Number(item.discount || 0);
-                    const originalPrice = Number(item.totalPrice);
-
-                    const deliveredDiscount = Math.round(
-                        itemDiscountTotal * ratio * 100
-                    ) / 100;
-
-                    const newOriginalDiscount = Math.round(
-                        (itemDiscountTotal - deliveredDiscount) * 100
-                    ) / 100;
-
-                    const deliveredPrice = Math.round(
-                        originalPrice * ratio * 100
-                    ) / 100;
-
-                    const newOriginalPrice = Math.round(
-                        (originalPrice - deliveredPrice) * 100
-                    ) / 100;
+                    const whole = wholeBooking(booking.id);
+                    const [deliveredDiscount, newOriginalDiscount] = divideLine(
+                        item.discount || 0, originalQty, qtyToDeliver, whole);
+                    const [deliveredPrice, newOriginalPrice] = divideLine(
+                        item.totalPrice, originalQty, qtyToDeliver, whole);
 
                     await tx.booking_item.update({
                         where: { id: item.id },

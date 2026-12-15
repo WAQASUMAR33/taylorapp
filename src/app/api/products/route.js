@@ -1,3 +1,4 @@
+import { wholeInput } from "@/lib/wholeRupees.mjs";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -69,6 +70,9 @@ export async function POST(req) {
         const body = await req.json();
         const { sku, name, description, costPrice, unitPrice, branchStocks, quantity, branchId } = body;
 
+        if (![costPrice, unitPrice].every(wholeInput)) {
+            return NextResponse.json({ error: "Enter whole rupees only. Refresh the form and check the total." }, { status: 400 });
+        }
         if (!sku || !name) {
             return NextResponse.json(
                 { error: "Code and Name are required" },

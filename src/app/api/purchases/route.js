@@ -1,3 +1,4 @@
+import { lineRupees, wholeInput } from "@/lib/wholeRupees.mjs";
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 
@@ -6,8 +7,14 @@ export async function POST(req) {
         const body = await req.json();
         const { invoiceNumber, supplierId, supplier, purchaseDate, items, payments, totalAmount } = body;
 
-        // Start a transaction to ensure everything happens atomically
-        // Start a transaction to ensure everything happens atomically
+        if (!Array.isArray(items) || !items.length || !Array.isArray(payments) ||
+            payments.some(p => !wholeInput(p.amount)) || !wholeInput(totalAmount) ||
+            items.some(i => !wholeInput(i.totalCost) || !(Number(i.quantity) > 0) ||
+                !Number.isFinite(Number(i.unitCost)) || Number(i.unitCost) < 0 ||
+                lineRupees(i.unitCost, i.quantity) !== Number(i.totalCost)) ||
+            items.reduce((sum,i) => sum + Number(i.totalCost),0) !== Number(totalAmount)) {
+            return NextResponse.json({error:"Check purchase lines and enter whole-rupee payments."}, {status:400});
+        }
         const result = await prisma.$transaction(async (tx) => {
             // 1. Create the purchase record
             const purchase = await tx.purchase.create({

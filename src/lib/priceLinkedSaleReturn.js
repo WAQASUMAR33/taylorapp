@@ -1,3 +1,4 @@
+import { wholeBooking, returnShares, splitRupees } from "@/lib/wholeRupees.mjs";
 import { Prisma } from "@prisma/client";
 
 export async function priceLinkedSaleReturn(tx, booking, items) {
@@ -34,13 +35,15 @@ export async function priceLinkedSaleReturn(tx, booking, items) {
         originalItemsTotal
     );
 
+    const shares = wholeBooking(booking.id)
+        ? returnShares(booking.items, originalTotal) : null;
     let returnTotal = zero;
     const pricedItems = [];
 
     for (const item of items) {
         const original = item.original;
 
-        const fullValue = new D(original.totalPrice)
+        const fullValue = shares ? new D(shares.get(original.id)) : new D(original.totalPrice)
             .times(discountRatio)
             .toDecimalPlaces(2);
 
@@ -64,6 +67,7 @@ export async function priceLinkedSaleReturn(tx, booking, items) {
 
         const value = item.quantity.equals(available)
             ? remainingValue
+            : shares ? new D(splitRupees(remainingValue, available, item.quantity)[0])
             : remainingValue.times(item.quantity)
                 .div(available)
                 .toDecimalPlaces(2);

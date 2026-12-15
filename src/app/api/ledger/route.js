@@ -1,3 +1,4 @@
+import { wholeInput } from "@/lib/wholeRupees.mjs";
 import { phoneSearchConditions } from "@/lib/customerPhoneSearch.mjs";
 
 import { enforceDrWarning, drWarningResponse } from "@/lib/checkDrBalance";
@@ -487,6 +488,9 @@ export async function POST(req) {
             );
         }
 
+        if (!wholeInput(amount)) {
+            return NextResponse.json({ error: "Enter whole rupees only. Refresh the form and check the total." }, { status: 400 });
+        }
         const parsedAmount = Number(amount);
         if (!Number.isFinite(parsedAmount) ||
             parsedAmount <= 0 ||

@@ -1,3 +1,4 @@
+import { wholeBooking, wholeInput } from "@/lib/wholeRupees.mjs";
 import { saveDirectReceivingClassification } from "@/lib/saveDirectReceivingClassification";
 import { processLinkedSaleReturn } from "@/lib/processLinkedSaleReturn";
 import { decimalAmount } from "@/lib/saleReturnAccounting.mjs";
@@ -93,6 +94,9 @@ export async function POST(req, { params }) {
             }
 
             if (payment.source === "SALE_RETURN") {
+                if (wholeBooking(payment.bookingId) && !wholeInput(body.approvedAmount)) {
+                    throw new Error("Enter cash refund in whole rupees.");
+                }
                 const payload = payment.payload || {};
 
                 const approvedAmount = decimalAmount(
@@ -268,6 +272,9 @@ export async function POST(req, { params }) {
                 ? submittedAmount
                 : Number(body.approvedAmount);
 
+            if (Number.isInteger(submittedAmount) && !wholeInput(approvedAmount)) {
+                throw new Error("Enter approval in whole rupees.");
+            }
             if (!Number.isFinite(approvedAmount) || approvedAmount <= 0 ||
                 approvedAmount > 99999999.99 ||
                 Math.abs(approvedAmount * 100 - Math.round(approvedAmount * 100)) > 0.00001) {
@@ -389,6 +396,9 @@ export async function POST(req, { params }) {
                         Math.max(0, Math.round(Number(booking.remainingAmount) * 100))
                     );
 
+                    if (wholeBooking(booking.id) && cents % 100) {
+                        throw new Error("Pay legacy fractional balances separately.");
+                    }
                     if (cents === 0) continue;
                     if (!Number.isInteger(cents) || cents < 0) {
                         throw new Error("Invalid booking allocation");

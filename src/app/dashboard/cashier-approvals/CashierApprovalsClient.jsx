@@ -142,6 +142,10 @@ export default function CashierApprovalsClient({
                 ? Number(payment.amount)
                 : Number(amounts[payment.id]);
 
+        if (Number.isInteger(Number(payment.amount)) && !Number.isInteger(approvedAmount)) {
+            setError("Enter whole rupees only.");
+            return;
+        }
         if (!isDeliveryOnly &&
             (!Number.isFinite(approvedAmount) ||
             (isSaleReturn ? approvedAmount < 0 : approvedAmount <= 0) ||
@@ -958,7 +962,7 @@ export default function CashierApprovalsClient({
                                         max: payment.source === "SALE_RETURN"
                                             ? Number(payment.payload?.maximumRefund ?? 0)
                                             : 99999999.99,
-                                        step: "0.01"
+                                        step: Number.isInteger(Number(payment.amount)) ? 1 : 0.01
                                     }}
                                     sx={{ width: { xs: "100%", sm: 230 } }}
                                 />

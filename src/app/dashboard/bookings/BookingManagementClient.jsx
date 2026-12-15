@@ -1,4 +1,5 @@
 "use client";
+import { wholeBooking, grossRupees, splitRupees, wholeInput } from "@/lib/wholeRupees.mjs";
 import MeasurementSyncDialog from "@/components/measurements/MeasurementSyncDialog";
 import { outdatedMeasurementItems } from "@/lib/bookingMeasurementSync.mjs";
 import { History as BookingHistoryIcon } from "lucide-react";
@@ -3170,7 +3171,19 @@ window.onload = function() {
         return cents / 100;
     };
 
+    const wholeMode = !editingBookingId || wholeBooking(editingBookingId);
+    const cartGross = item => {
+        const rate = Number(item.unitPrice || 0);
+        const quantity = parseFloat(item.quantity) || 1;
+        const old = originalBill?.items.find(i => i.id === Number(item.bookingItemId));
+        if (wholeMode && old && old.unitPrice === rate && old.quantity === quantity) {
+            return old.totalPrice + old.discount;
+        }
+        return grossRupees(rate, quantity, wholeMode);
+    };
+
     const calculateItemTotal = (item, opts) => {
+        if (wholeMode) return cartGross({ ...item, unitPrice: calculateUnitPrice(item, opts) });
         return Math.round(
             calculateUnitPrice(item, opts) *
             (parseFloat(item.quantity) || 1) * 100
@@ -3184,7 +3197,7 @@ window.onload = function() {
         const exists = ids.includes(optionId);
         item.selectedOptionIds = exists ? ids.filter(id => id !== optionId) : [...ids, optionId];
         item.unitPrice = calculateUnitPrice(item, stitchingOptions);
-        item.totalPrice = item.unitPrice * (parseFloat(item.quantity) || 1);
+        item.totalPrice = cartGross(item);
         setCartItems(newItems);
     };
 
@@ -3193,7 +3206,7 @@ window.onload = function() {
         const item = newItems[itemIndex];
         item.quantity = qty;
         const parsedQty = parseFloat(qty) || 1;
-        item.totalPrice = calculateUnitPrice(item, stitchingOptions) * parsedQty;
+        item.totalPrice = grossRupees(calculateUnitPrice(item, stitchingOptions), parsedQty, wholeMode);
         setCartItems(newItems);
     };
 
@@ -3294,11 +3307,11 @@ window.onload = function() {
                 return prev.map(i => {
                     if (i.productId !== product.id) return i;
                     const qty = Number(i.quantity) + 1;
-                    return { ...i, quantity: qty, totalPrice: qty * parseFloat(i.unitPrice) };
+                    return { ...i, quantity: qty, totalPrice: grossRupees(i.unitPrice, qty, wholeMode) };
                 });
             }
             const price = parseFloat(product.unitPrice || 0);
-            return [...prev, { id: Date.now(), productId: product.id, productName: product.name, quantity: 1, unitPrice: price, discount: 0, totalPrice: price }];
+            return [...prev, { id: Date.now(), productId: product.id, productName: product.name, quantity: 1, unitPrice: price, discount: 0, totalPrice: grossRupees(price, 1, wholeMode) }];
         });
         setScanStatus({ type: "success", msg: `Added: ${product.name}` });
         setTimeout(() => setScanStatus(null), 2500);
@@ -3369,7 +3382,7 @@ window.onload = function() {
             } else {
                 const qty = parseFloat(next[index].quantity) || 1;
                 const price = parseFloat(product.unitPrice || 0);
-                next[index] = { ...next[index], productId: product.id, productName: product.name, unitPrice: price, totalPrice: qty * price };
+                next[index] = { ...next[index], productId: product.id, productName: product.name, unitPrice: price, totalPrice: grossRupees(price, qty, wholeMode) };
             }
             return next;
         });
@@ -3401,14 +3414,14 @@ window.onload = function() {
             next[index] = { ...next[index], [field]: value };
             const qty = parseFloat(field === 'quantity' ? value : next[index].quantity) || 1;
             const price = parseFloat(field === 'unitPrice' ? value : next[index].unitPrice) || 0;
-            next[index].totalPrice = qty * price;
+            next[index].totalPrice = grossRupees(price, qty, wholeMode);
             return next;
         });
     };
 
     // Calculate subtotals
-    const stitchingSubtotal = cartItems.reduce((sum, item) => sum + (parseFloat(item.unitPrice || 0) * (parseFloat(item.quantity) || 1)), 0);
-    const productSubtotal = productItems.reduce((sum, item) => sum + (parseFloat(item.unitPrice || 0) * (parseFloat(item.quantity) || 1)), 0);
+    const stitchingSubtotal = cartItems.reduce((sum, item) => sum + (cartGross(item)), 0);
+    const productSubtotal = productItems.reduce((sum, item) => sum + (cartGross(item)), 0);
     const totalSubtotal = stitchingSubtotal + productSubtotal;
 
     const hasStitchingInCart = stitchingSubtotal > 0;
@@ -3435,7 +3448,7 @@ window.onload = function() {
     const globalDiscountInput = parseFloat(formData.discount) || 0;
     const appliedDiscount = originalBill
         ? (originalBill.items.reduce(
-            (sum, item) => sum + Math.round(item.unitPrice * item.quantity * 100), 0
+            (sum, item) => sum + (wholeMode ? (item.totalPrice + item.discount) * 100 : Math.round(item.unitPrice * item.quantity * 100)), 0
         ) - Math.round(originalBill.total * 100)) / 100
         : Math.min(globalDiscountInput, eligibleDiscountSubtotal);
 
@@ -3469,8 +3482,11 @@ window.onload = function() {
         }
 
         try {
-            const subStitching = validItems.reduce((sum, item) => sum + (parseFloat(item.unitPrice || 0) * (parseFloat(item.quantity) || 1)), 0);
-            const subProduct = validProductItems.reduce((sum, item) => sum + (parseFloat(item.unitPrice || 0) * (parseFloat(item.quantity) || 1)), 0);
+            if (wholeMode && (!wholeInput(formData.advanceAmount) || !wholeInput(formData.discount))) {
+                throw new Error("Enter advance and discount in whole rupees.");
+            }
+            const subStitching = validItems.reduce((sum, item) => sum + (cartGross(item)), 0);
+            const subProduct = validProductItems.reduce((sum, item) => sum + (cartGross(item)), 0);
             const totalSub = subStitching + subProduct;
 
             const hasStitchingItems = validItems.length > 0 && subStitching > 0;
@@ -3503,7 +3519,7 @@ window.onload = function() {
             if (discountTarget === "PRODUCTS") {
                 // Stitching items get NO discount
                 finalStitchingItems = validItems.map(item => {
-                    const itemSub = parseFloat(item.unitPrice || 0) * (parseFloat(item.quantity) || 1);
+                    const itemSub = cartGross(item);
                     return {
                         ...item,
                         discount: 0,
@@ -3516,13 +3532,15 @@ window.onload = function() {
                 let remainingSubtotal = subProduct;
 
                 finalProductItems = validProductItems.map((item, idx, arr) => {
-                    const itemSub = parseFloat(item.unitPrice || 0) * (parseFloat(item.quantity) || 1);
+                    const itemSub = cartGross(item);
                     let itemDisc = 0;
                     if (submitDiscount > 0 && remainingSubtotal > 0) {
                         if (idx === arr.length - 1) {
                             itemDisc = remainingDiscount;
                         } else {
-                            itemDisc = Math.round((remainingDiscount * itemSub / remainingSubtotal) * 100) / 100;
+                            itemDisc = wholeMode
+                                ? splitRupees(remainingDiscount, remainingSubtotal, itemSub)[0]
+                                : Math.round((remainingDiscount * itemSub / remainingSubtotal) * 100) / 100;
                             remainingDiscount -= itemDisc;
                             remainingSubtotal -= itemSub;
                         }
@@ -3539,13 +3557,15 @@ window.onload = function() {
                 let remainingSubtotal = subStitching;
 
                 finalStitchingItems = validItems.map((item, idx, arr) => {
-                    const itemSub = parseFloat(item.unitPrice || 0) * (parseFloat(item.quantity) || 1);
+                    const itemSub = cartGross(item);
                     let itemDisc = 0;
                     if (submitDiscount > 0 && remainingSubtotal > 0) {
                         if (idx === arr.length - 1) {
                             itemDisc = remainingDiscount;
                         } else {
-                            itemDisc = Math.round((remainingDiscount * itemSub / remainingSubtotal) * 100) / 100;
+                            itemDisc = wholeMode
+                                ? splitRupees(remainingDiscount, remainingSubtotal, itemSub)[0]
+                                : Math.round((remainingDiscount * itemSub / remainingSubtotal) * 100) / 100;
                             remainingDiscount -= itemDisc;
                             remainingSubtotal -= itemSub;
                         }
@@ -3559,7 +3579,7 @@ window.onload = function() {
 
                 // Products get NO discount
                 finalProductItems = validProductItems.map(item => {
-                    const itemSub = parseFloat(item.unitPrice || 0) * (parseFloat(item.quantity) || 1);
+                    const itemSub = cartGross(item);
                     return {
                         ...item,
                         discount: 0,
@@ -3580,9 +3600,7 @@ window.onload = function() {
                         throw new Error("اصل بکنگ آئٹم نہیں ملا۔ بکنگ دوبارہ کھولیں۔");
                     }
 
-                    const gross = Math.round(
-                        Number(item.unitPrice) * Number(item.quantity) * 100
-                    );
+                    const gross = Math.round(cartGross(item) * 100);
 
                     const discount = Math.round(old.discount * 100);
 
@@ -3786,7 +3804,7 @@ window.onload = function() {
             discount: (() => {
                 const grossTotal = (booking.items || []).reduce(
                     (sum, item) => sum +
-                        Number(item.unitPrice || 0) * Number(item.quantity || 1),
+                        (wholeBooking(booking.id) ? Number(item.totalPrice) + Number(item.discount || 0) : Number(item.unitPrice || 0) * Number(item.quantity || 1)),
                     0
                 );
                 const savedTotal = Number(booking.totalAmount || 0);
@@ -5110,7 +5128,7 @@ window.onload = function() {
                                         <TextField fullWidth size="small" label="Bill Discount"
                                             value={originalBill ? appliedDiscount : formData.discount}
                                             disabled={Boolean(originalBill)}
-                                            onChange={(e) => setFormData({ ...formData, discount: e.target.value })}
+                                            onChange={(e) => { if (!wholeMode || wholeInput(e.target.value)) setFormData({ ...formData, discount: e.target.value }); }}
                                             InputProps={{ startAdornment: <InputAdornment position="start">Rs.</InputAdornment> }}
                                             helperText={discountTargetLabel ? `${discountTargetLabel}${hasStitchingInCart && hasProductsInCart ? ` (Max Rs. ${eligibleDiscountSubtotal.toFixed(0)})` : ''}` : undefined}
                                             FormHelperTextProps={{ sx: { fontSize: '0.68rem', fontWeight: 600, color: hasStitchingInCart && hasProductsInCart ? '#d97706' : 'text.secondary' } }}
@@ -5119,7 +5137,7 @@ window.onload = function() {
                                     <Grid size={{ xs: 4 }}>
                                         <TextField fullWidth size="small" label="Advance Amount"
                                             value={formData.advanceAmount}
-                                            onChange={(e) => setFormData({ ...formData, advanceAmount: e.target.value })}
+                                            onChange={(e) => { if (!wholeMode || wholeInput(e.target.value)) setFormData({ ...formData, advanceAmount: e.target.value }); }}
                                             disabled={!!editingBookingId && !isAdmin}
                                             helperText={!editingBookingId ? (confirmImmediately ? "Collected now" : "Agreed advance (cashier confirms)") : undefined}
                                             FormHelperTextProps={{ sx: { fontSize: '0.68rem', fontWeight: 600, color: confirmImmediately ? '#059669' : '#b45309' } }}
@@ -5270,7 +5288,7 @@ window.onload = function() {
                                     size="small"
                                     label="Advance Received"
                                     value={confirmAdvanceAmount}
-                                    onChange={(e) => setConfirmAdvanceAmount(e.target.value)}
+                                    onChange={(e) => { if (!wholeBooking(confirmBooking?.id) || wholeInput(e.target.value)) setConfirmAdvanceAmount(e.target.value); }}
                                     placeholder="0"
                                     type="number"
                                     InputProps={{
@@ -6275,7 +6293,7 @@ window.onload = function() {
                                         type="number"
                                         size="small"
                                         value={payReceived}
-                                        onChange={(e) => setPayReceived(e.target.value)}
+                                        onChange={(e) => { if (!wholeBooking(payBooking?.id) || wholeInput(e.target.value)) setPayReceived(e.target.value); }}
                                         helperText={`Selected ${selectedBookingsList.length} booking(s) due: Rs. ${formatMoney(totalSelectedDue)} | Customer full balance: Rs. ${formatMoney(custTotalDueBefore)}`}
                                         InputProps={{
                                             startAdornment: <InputAdornment position="start"><Typography fontWeight={700} color="primary">Rs.</Typography></InputAdornment>
@@ -6298,7 +6316,7 @@ window.onload = function() {
                                         type="number"
                                         size="small"
                                         value={payDiscount}
-                                        onChange={(e) => setPayDiscount(e.target.value)}
+                                        onChange={(e) => { if (!wholeBooking(payBooking?.id) || wholeInput(e.target.value)) setPayDiscount(e.target.value); }}
                                         InputProps={{
                                             startAdornment: <InputAdornment position="start"><Typography fontWeight={700} color="secondary">Rs.</Typography></InputAdornment>
                                         }}
@@ -7394,7 +7412,7 @@ window.onload = function() {
                                                 type="number"
                                                 size="small"
                                                 value={checkoutCashReceived}
-                                                onChange={(e) => setCheckoutCashReceived(e.target.value)}
+                                                onChange={(e) => { if (!wholeBooking(checkoutBooking?.id) || wholeInput(e.target.value)) setCheckoutCashReceived(e.target.value); }}
                                                 InputProps={{
                                                     startAdornment: <InputAdornment position="start">Rs.</InputAdornment>
                                                 }}
@@ -7405,7 +7423,7 @@ window.onload = function() {
                                                 type="number"
                                                 size="small"
                                                 value={checkoutDiscount}
-                                                onChange={(e) => setCheckoutDiscount(e.target.value)}
+                                                onChange={(e) => { if (!wholeBooking(checkoutBooking?.id) || wholeInput(e.target.value)) setCheckoutDiscount(e.target.value); }}
                                                 InputProps={{
                                                     startAdornment: <InputAdornment position="start">Rs.</InputAdornment>
                                                 }}

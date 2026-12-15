@@ -1,3 +1,4 @@
+import { wholeBooking, wholeInput } from "@/lib/wholeRupees.mjs";
 import { measurementSnapshot } from "@/lib/bookingMeasurementSync.mjs";
 import { enforceWalkInRefund } from "@/lib/walkInCustomer";
 import {
@@ -29,6 +30,9 @@ export async function processLinkedSaleReturn(
 
     const { booking, billingId } = validated;
 
+    if (wholeBooking(booking.id) && !wholeInput(body.cashRefundAmount)) {
+        throw new Error("Enter refund in whole rupees.");
+    }
     const priced = await priceLinkedSaleReturn(
         tx, booking, validated.items
     );

@@ -1,4 +1,5 @@
 "use client";
+import { wholeInput } from "@/lib/wholeRupees.mjs";
 
 import { formatMoney } from "@/lib/formatMoney.mjs";
 
@@ -692,10 +693,10 @@ export default function StitchingExpenseClient({ initialExpenses, expenseTitles,
                                 type="number"
                                 fullWidth
                                 required
-                                inputProps={{ min: 0, step: "0.01" }}
+                                inputProps={{ min: 0, step: 1 }}
                                 value={formData.amount}
                                 onChange={(e) =>
-                                    setFormData((p) => ({ ...p, amount: e.target.value }))
+                                    wholeInput(e.target.value) && setFormData((p) => ({ ...p, amount: e.target.value }))
                                 }
                             />
                         </Grid>

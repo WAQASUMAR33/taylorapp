@@ -1,3 +1,4 @@
+import { wholeInput, wholeBooking, lineRupees } from "@/lib/wholeRupees.mjs";
 import { validateBookingStock, deductBookingStock } from "@/lib/bookingStockGuard";
 import { saveDirectReceivingClassification } from "@/lib/saveDirectReceivingClassification";
 import { attachBookingHistorySummary } from "@/lib/bookingHistorySummary";
@@ -422,7 +423,7 @@ export async function GET(req) {
 
 // POST - Create a new booking
 
-function validateBookingItemTotals(items, totalAmount) {
+function validateBookingItemTotals(items, totalAmount, whole = true) {
     const toCents = value => {
         if (value == null || value === "" ||
             !["number", "string"].includes(typeof value)) {
@@ -449,14 +450,16 @@ function validateBookingItemTotals(items, totalAmount) {
             throw new Error("Invalid booking item quantity.");
         }
 
-        const gross = Math.round(
-            toCents(item.unitPrice) * quantity
-        );
+        const rate = toCents(item.unitPrice);
+        if (whole && Math.abs(quantity * 100 - Math.round(quantity * 100)) > 0.000001) {
+            throw new Error("Quantity supports two decimal places.");
+        }
+        const gross = whole ? lineRupees(item.unitPrice, quantity) * 100 : Math.round(rate * quantity);
 
         const discount = toCents(item.discount ?? 0);
         const net = toCents(item.totalPrice);
 
-        if (discount > gross || net !== gross - discount) {
+        if ((whole && discount % 100) || discount > gross || net !== gross - discount) {
             throw new Error(
                 "Invalid item total. Price reductions must use the discount field."
             );
@@ -548,6 +551,9 @@ export async function POST(req) {
         }
         const resolvedPaymentMethod = paymentMethod || 'CASH';
         const resolvedBankId = bankId ? parseInt(bankId) : null;
+        if (![advanceAmount, totalAmount, cashAmount, bankAmount].every(wholeInput)) {
+            return NextResponse.json({ error: "Enter whole rupees only. Refresh the form and check the total." }, { status: 400 });
+        }
         const resolvedCashAmt = parseFloat(cashAmount || 0);
         const resolvedBankAmt = parseFloat(bankAmount || 0);
 
@@ -1158,6 +1164,10 @@ export async function PUT(req) {
                 }
             }
 
+            const wholeMode = wholeBooking(currentBooking.id);
+            if (wholeMode && (!wholeInput(totalAmount) || !wholeInput(advanceAmount))) {
+                throw new Error("Enter whole rupees only.");
+            }
             if (advanceAmount !== undefined) {
                 const parsedAdvance = parseFloat(advanceAmount);
                 const currentAdvance = parseFloat(currentBooking.advanceAmount);
@@ -1697,9 +1707,9 @@ export async function PUT(req) {
                             throw new Error("Invalid item quantity.");
                         }
 
-                        const gross = Math.round(
-                            toCents(item.unitPrice) * quantity
-                        );
+                        const gross = wholeMode
+                            ? lineRupees(item.unitPrice, quantity) * 100
+                            : Math.round(toCents(item.unitPrice) * quantity);
 
                         const discount = toCents(item.discount ?? 0);
 
@@ -1716,7 +1726,11 @@ export async function PUT(req) {
 
                         const net = toCents(item.totalPrice);
 
-                        if (discount > gross || net !== gross - discount) {
+                        const sameLine = wholeMode &&
+                            Number(originalItem.unitPrice) === Number(item.unitPrice) &&
+                            Number(originalItem.quantity) === quantity &&
+                            toCents(originalItem.totalPrice) === net;
+                        if (!sameLine && (discount > gross || net !== gross - discount)) {
                             throw new Error("Invalid item discount or net total.");
                         }
 
@@ -1921,7 +1935,7 @@ export async function PUT(req) {
                 const productsMap = new Map(products.map(p => [p.id, p]));
 
                 if (!currentBooking.isConfirmed) {
-                    validateBookingItemTotals(items, newTotal);
+                    validateBookingItemTotals(items, newTotal, wholeMode);
 
                     for (const item of items) {
                         if (!item.productId) continue;
@@ -2203,12 +2217,13 @@ export async function PUT(req) {
                     select: { balance: true }
                 });
 
+                const toCentsForHistory = row => (Number(row.totalPrice) + Number(row.discount || 0)) * 100;
                 const effectiveDiscount = (rows, total) =>
                     (rows.reduce((sum, row) =>
-                        sum + Math.round(
+                        sum + (wholeMode ? toCentsForHistory(row) : Math.round(
                             Number(row.unitPrice) *
                             Number(row.quantity) * 100
-                        ), 0
+                        )), 0
                     ) - Math.round(Number(total) * 100)) / 100;
 
                 const snapshot = (b, rows) => JSON.parse(JSON.stringify({

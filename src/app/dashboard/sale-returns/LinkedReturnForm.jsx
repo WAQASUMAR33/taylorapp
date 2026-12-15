@@ -1,4 +1,5 @@
 "use client";
+import { wholeBooking } from "@/lib/wholeRupees.mjs";
 
 import { useState, useEffect } from "react";
 import {
@@ -309,7 +310,7 @@ export default function LinkedReturnForm({
                             maximumRefund === 0 ||
                             Number(booking.advanceAmount) === 0}
                         value={refund}
-                        inputProps={{ min: 0, max: maximumRefund ?? 0, step: 0.01 }}
+                        inputProps={{ min: 0, max: maximumRefund ?? 0, step: wholeBooking(booking?.id) ? 1 : 0.01 }}
                         onChange={e => {
                             invalidate();
                             setRefund(e.target.value);
