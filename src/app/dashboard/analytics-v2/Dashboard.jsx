@@ -12,7 +12,7 @@ export default function Dashboard({data}){
     let deferred=false;
     const onVisible=()=>{
       if(document.visibilityState!=="visible")return;
-      if(host.querySelector("dialog[open] .ownerList"))deferred=true;
+      if(host.querySelector("dialog[open] .ownerList,dialog[open] .caseList"))deferred=true;
       else refresh();
     };
     const onClose=()=>{if(deferred){deferred=false;refresh()}};

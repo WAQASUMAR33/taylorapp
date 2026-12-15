@@ -1096,3 +1096,10 @@ model customercurrentbalancehistory {
   @@index([createdAt])
   @@index([changedById])
 }
+
+model grace_alert_reviews {
+  alertKey String @id @db.Char(64)
+  recordRef String @db.VarChar(191)
+  actorId Int
+  reviewedAt DateTime @default(now()) @db.DateTime(3)
+}

@@ -102,10 +102,11 @@ export function mount(root,data,refresh,filters={},simulate){
     salesPanel(z)+'<div class="cards moneyCards">'+['received','profit','expense'].map(card).join('')+returnCard()+'</div>'+
     '<div class="cards">'+['newDebt','recovery','udhar','shop'].map(card).join('')+'</div>'+
     '<div class="notices">'+
-    (z.owner.length?button('owner','⚑ '+labels.owner+' · '+z.owner.length+' receipts · '+rs(total(z.owner,r=>r.unknown))+' unclassified / غیر واضح · All dates ›','warn ownerFlag'):'')+
-    (z.incomplete?button('review','⚠ '+(z.review.length+z.issues.length)+' records need review · '+labels.review+' ›','warn'):'')+
+    (z.owner.length?button('owner','⚑ '+labels.owner+' · '+z.owner.length+' receipts · '+rs(total(z.owner,r=>r.unknown))+' unclassified / غیر واضح · From Dec 2026 ›','warn ownerFlag'):'')+
+    (z.incomplete?button('review','⚠ '+(z.review.length+z.issues.length)+' records need review · '+labels.review+' · From Dec 2026 ›','warn'):'')+
+    (!data.readOnly&&z.cleared.length+z.clearedIssues.length?button('clearedAlerts','Reviewed / جانچ مکمل · '+(z.cleared.length+z.clearedIssues.length)):'')+
     '</div>'+
-    (z.gaps.length?button('history',z.gaps.length+' orders lack complete delivery dates. Udhar movements are partial / ادھار کی تاریخ نامکمل ›','hint'):'')+
+    (z.alertGaps.length?button('history',z.alertGaps.length+' orders lack complete delivery dates. Udhar movements are partial / ادھار کی تاریخ نامکمل ›','hint'):'')+
     '<div class="orderRow">'+button('active','<b>'+z.active.length+'</b> '+labels.active+' <small>All dates · تمام تاریخیں</small><strong>›</strong>','activeOrders')+
     button('old','<b>'+z.old.length+'</b> '+labels.old+' <small>Over 30 days at shop · ۳۰ دن سے زیادہ</small><strong>'+(z.old.some(b=>b.shop==null)?'Check / جانچ':rs(total(z.old,b=>b.shop)))+' ›</strong>','old')+'</div>'+
     '<div class="activity">'+button('orders',labels.orders+' <b>'+z.bills.length+'</b>')+
@@ -192,6 +193,10 @@ export function mount(root,data,refresh,filters={},simulate){
   }
   return list.join('');
  }
+ function alertControl(b){
+   if(data.readOnly||!b?.alertKey)return '';
+   return button('alert-'+b.alertKey,b.cleared?'Reopen / دوبارہ کھولیں':'Clear alert / جانچ مکمل','on');
+ }
  function bookingReview(b){
    const stage=b.open&&b.delivered?pair('Part delivered','کچھ سامان دیا گیا'):b.open?pair('At shop','دکان پر'):b.delivered?'Delivered':esc(b.state);
    const history=b.events.map(e=>parts(esc(e.date+' · '+(e.receiptId?rosterNo(e.receiptId):e.ref)+' · '+e.mode),e.value)).join('');
@@ -200,16 +205,16 @@ export function mount(root,data,refresh,filters={},simulate){
     '<span>'+explainBooking(b)+'</span><span class="go">'+pair('Details','تفصیل')+'</span></summary>'+
     '<div class="caseBody"><div>'+stage+' · '+esc(b.phone||'')+parts(pair('Booking balance','بکنگ میں باقی'),b.due)+
     parts(labels.udhar,b.udhar)+parts(labels.shop,b.shop)+'</div><div><b>'+pair('Payment history','وصولی کی تفصیل')+'</b>'+
-    (history||bi('No linked receipts found.','اس بکنگ سے کوئی رسید منسلک نہیں ملی۔'))+'</div></div></details>';
+    (history||bi('No linked receipts found.','اس بکنگ سے کوئی رسید منسلک نہیں ملی۔'))+'</div>'+alertControl(b)+'</div></details>';
  }
  function checkList(q){
-   const problems=stats.review.filter(b=>[b.no,b.name,b.measure,b.phone,b.code,b.date,b.bill/100,b.paid/100,...b.flags,...b.events.map(e=>e.receiptId?rosterNo(e.receiptId):e.ref)].join(' ').toLowerCase().includes(q));
-   const other=stats.issues.filter(row=>row.join(' ').toLowerCase().includes(q));
+   const problems=(reportKey==="clearedAlerts"?stats.cleared:stats.review).filter(b=>[b.no,b.name,b.measure,b.phone,b.code,b.date,b.bill/100,b.paid/100,...b.flags,...b.events.map(e=>e.receiptId?rosterNo(e.receiptId):e.ref)].join(' ').toLowerCase().includes(q));
+   const other=(reportKey==='clearedAlerts'?stats.clearedIssues:stats.issues).filter(row=>row.slice(0,4).join(' ').toLowerCase().includes(q));
    const n=problems.length+other.length;
-   return '<div class="context">'+n+' records / ریکارڈ · '+pair('All dates','تمام تاریخیں')+'</div>'+
+   return '<div class="context">'+n+' records / ریکارڈ · '+pair('From 1 Dec 2026','یکم دسمبر ۲۰۲۶ سے')+'</div>'+
     bi('Open a booking to see payments. A dash (—) means the amount is unknown.','رسیدیں دیکھنے کے لیے قطار کھولیں۔ جہاں ڈیش ہے وہاں رقم معلوم نہیں۔')+
     '<div class="caseList">'+problems.slice(0,limit).map(bookingReview).join('')+
-    other.slice(0,Math.max(0,limit-problems.length)).map(([code,no,,date])=>'<section>'+person('Return / واپسی','',code,date,no)+bi('Find the original booking for this return.','اس واپسی کی اصل بکنگ تلاش کریں۔')+'</section>').join('')+'</div>'+
+    other.slice(0,Math.max(0,limit-problems.length)).map(([code,no,,date,meta])=>'<section>'+person('Return / واپسی','',code,date,no)+bi('Find the original booking for this return.','اس واپسی کی اصل بکنگ تلاش کریں۔')+alertControl(meta)+'</section>').join('')+'</div>'+
     (n>limit?button('more','Show more / مزید دیکھیں'):'');
  }
 
@@ -230,10 +235,10 @@ export function mount(root,data,refresh,filters={},simulate){
  function show(k){
   reportKey=k;
   const z=stats,d=root.querySelector('dialog');
-  investigating=k==='owner';reviewing=k==='review';
+  investigating=k==='owner';reviewing=k==='review'||k==='clearedAlerts';
   d.querySelector('input').placeholder=investigating||k==='received'?'Search receipt, customer or booking':'Search customer, phone or booking';
   d.querySelector('.tools').hidden=false;
-  d.querySelector('h3').innerHTML=k==='profit'?profitTitle():labels[k];
+  d.querySelector('h3').innerHTML=k==='clearedAlerts'?pair('Reviewed','جانچ مکمل'):k==='profit'?profitTitle():labels[k];
   d.querySelector('.netSummary').innerHTML=k==='profit'?
     '<small>'+from+' — '+to+' · Rs.</small>'+
     table(['Branch / برانچ',labels.p,labels.s,labels.expense,labels.profit],
@@ -249,7 +254,7 @@ export function mount(root,data,refresh,filters={},simulate){
   d.querySelector('select').hidden=k!=='old';
   d.querySelector('select').value='30';d.querySelector('input').value='';limit=100;
   cols=['Booking','Customer','Phone','Measure #','Branch','Date','Days','Status','Bill','Paid','Udhar','At shop','Note'];
-  const list={active:z.active,old:z.old,shop:z.orders.filter(b=>b.shop>0),udhar:z.orders.filter(b=>b.udhar>0),history:z.gaps,
+  const list={active:z.active,old:z.old,shop:z.orders.filter(b=>b.shop>0),udhar:z.orders.filter(b=>b.udhar>0),history:z.alertGaps,
     review:[],newDebt:z.issued,done:z.bills.filter(b=>b.delivered&&!b.open),pending:z.bills.filter(b=>b.open)}[k]||z.bills;
   if(k==='newDebt')cols.push('Handover','New Udhar');
   rows=list.map(b=>[b.no,b.name,b.phone,b.measure,b.code,b.date,b.age,(b.open&&b.delivered?'Part delivered':b.open?'At shop':b.delivered?'Delivered':b.state),fmt(b.bill),fmt(b.paid),fmt(b.udhar),fmt(b.shop),notes(b),...(k==='newDebt'?[b.handover,fmt(b.newDebt)]:k==='sales'?[fmt(b.due)]:[])]);
@@ -418,11 +423,29 @@ export function mount(root,data,refresh,filters={},simulate){
   if(investigating){
     const linkedOrders=new Map(data.orders.map(b=>[b.id,b]));
     const found=stats.owner.filter(r=>[rosterNo(r.id),r.ref,r.id,r.name,r.measure,r.code,r.date,r.reason,r.mode,fmt(r.amount),r.amount/100,...r.links.flatMap(x=>{const b=linkedOrders.get(x.id);return [x.no,b?.phone,b?.measure,b?.name]})].join(' ').toLowerCase().includes(q)).sort((a,b)=>b.date.localeCompare(a.date)||b.id-a.id);
-    d.querySelector('.results').innerHTML=(!found.length?'<p role="status">'+(q?'No matches. Clear the search to see all receipts.':'All receipts reviewed / تمام رسیدیں چیک ہو گئیں')+'</p>':'')+(found.length===1?'':'<div class="context">'+found.length+' receipts · All dates / تمام تاریخیں</div>')+'<div class="ownerList">'+found.slice(0,limit).map(r=>investigate(r,linkedOrders,found.length===1)).join('')+'</div>'+(found.length>limit?button('more','Show more'):'');
+    d.querySelector('.results').innerHTML=(!found.length?'<p role="status">'+(q?'No matches. Clear the search to see all receipts.':'All receipts reviewed / تمام رسیدیں چیک ہو گئیں')+'</p>':'')+(found.length===1?'':'<div class="context">'+found.length+' receipts · From Dec 2026 / دسمبر ۲۰۲۶ سے</div>')+'<div class="ownerList">'+found.slice(0,limit).map(r=>investigate(r,linkedOrders,found.length===1)).join('')+'</div>'+(found.length>limit?button('more','Show more'):'');
     return;
   }
   const matching=rows.filter(r=>(age.hidden||r[6]>Number(age.value))&&r.join(' ').toLowerCase().includes(q));
   d.querySelector('.results').innerHTML='<p>'+matching.length+' records / PKR'+(['received','sales'].includes(reportKey)?' · Select a row for details':'')+'</p>'+(['received','sales'].includes(reportKey)?cleanReport(matching):table(cols,matching.slice(0,limit)))+(matching.length>limit?button('more','Show more'):'');
+ }
+ async function changeAlert(el,key){
+   if(saving||data.readOnly)return;
+   const clear=reportKey!=='clearedAlerts';
+   if(!window.confirm(clear?'Mark this alert reviewed? Only the warning will be hidden. You can reopen it under Reviewed.':'Reopen this alert?'))return;
+   el.disabled=true;
+   saving=true;
+   try{
+     const response=await fetch('/dashboard/analytics-v2/alerts',{
+       method:'POST',headers:{'Content-Type':'application/json','X-Review-Action':'1'},
+       body:JSON.stringify({key,clear})
+     });
+     if(!response.ok||response.redirected||!(await response.json()).ok)throw Error();
+     refresh();
+   }catch{
+     el.disabled=false;
+     window.alert('Could not update this alert. Refresh and verify the booking.');
+   }finally{saving=false}
  }
  function handle(e){
   const k=e.target.closest('[data-go]')?.dataset.go;
@@ -467,6 +490,7 @@ export function mount(root,data,refresh,filters={},simulate){
     const d=root.querySelector('dialog');
     return printOld(oldMatches,[today,branch||'All branches','Over '+d.querySelector('select').value+' days',d.querySelector('.goFilter').value||'All balances',d.querySelector('input').value.trim()].filter(Boolean).join(' · '));
   }
+  if(k.startsWith('alert-'))return changeAlert(e.target.closest('[data-go]'),k.slice(6));
   if(k.startsWith('focusBranch')){branch=filterCodes[Number(k.slice(11))]||'';draw();root.querySelector('.branchCompare')?.scrollIntoView?.({block:'nearest'});return}
   if(k.startsWith('range')){[,from,to]=presets[Number(k.slice(-1))];draw()}
   else if(k==='refresh'&&refresh)refresh();
@@ -493,7 +517,7 @@ export function mount(root,data,refresh,filters={},simulate){
  const saved=filters.savedReceipt;
  delete filters.savedReceipt;
  if(prior&&!data.demo){
-   show('owner');
+   show(prior.key||'owner');
    const dialog=root.querySelector('dialog');
    dialog.querySelector('input').value=prior.query;
    limit=prior.limit;
@@ -511,8 +535,8 @@ export function mount(root,data,refresh,filters={},simulate){
  }
  return ()=>{
    const dialog=root.querySelector('dialog');
-   if(investigating&&dialog?.open&&!data.demo){
-     filters.receiptReview={
+   if((investigating||reviewing)&&dialog?.open&&!data.demo){
+     filters.receiptReview={key:reportKey,
        query:dialog.querySelector('input').value,limit,scroll:dialog.scrollTop,
        expanded:Array.from(dialog.querySelectorAll('details[data-ticket][open]'),
          ticket=>ticket.dataset.ticket).filter(id=>id!==String(filters.savedReceipt))
