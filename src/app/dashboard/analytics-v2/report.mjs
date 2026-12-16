@@ -1,3 +1,4 @@
+import {waist, pieces} from "../../../lib/garments.mjs";
 import {paymentCheck} from "./review.mjs";
 // Monetary arithmetic is in paisa. Date keys are Pakistan business days.
 export const day = t => new Date(+new Date(t)+18000000).toISOString().slice(0,10);
@@ -121,7 +122,7 @@ export function build({saved=new Map(),roster=saved,bookings,receipts,allocation
     const code=branch(b.branchId), date=day(b.bookingDate);
     const o={id:b.id,code,date,no:b.bookingNumber,name:b.customer?.name||'—',phone:b.customer?.phone||'',
       measure:b.customer?.measurementNo||'',age:Math.round((Date.parse(today)-Date.parse(date))/86400000),
-      state:b.status,transferred:money(b.transferredAmount),events:[],bill:money(b.totalAmount),due:money(b.remainingAmount),suits:0,units:0,productIds:[],
+      state:b.status,transferred:money(b.transferredAmount),events:[],bill:money(b.totalAmount),due:money(b.remainingAmount),suits:0,waistcoats:0,units:0,productIds:[],
       open:false,delivered:false,udhar:null,shop:null,history:false,flags:[]};
     orders.push(o);
     const flag=s=>{if(!o.flags.includes(s))o.flags.push(s)};
@@ -148,18 +149,18 @@ export function build({saved=new Map(),roster=saved,bookings,receipts,allocation
       const mat=p?0:sum(options,x=>money(x?.material_cost));
       const price=money(i.totalPrice);
       if(o.lines)o.lines.push({
-        name:p?(i.product?.name||'Product #'+i.productId):('Stitching · '+(i.stitchingType||'Suit')),
+        name:p?(i.product?.name||'Product #'+i.productId):('Stitching · '+(waist(i)?'Waistcoat':'Suit')),
         sku:p?i.product?.sku||'':'',qty,rate:money(i.unitPrice),discount:money(i.discount),
         options:p?[]:i.selectedOptions.map(opt=>[opt.stitchingOption?.name||'Option',money(opt.price)]),
         price,returned:Number(i.returnedQuantity||0)
       });
-      items.set(i.id,{id:i.id,name:p?(i.product?.name||'Product #'+i.productId):((i.stitchingType||'Suit')+' · Line '+(items.size+1)),cost,mat,p,price,qty,left});
+      items.set(i.id,{id:i.id,name:p?(i.product?.name||'Product #'+i.productId):((waist(i)?'Waistcoat':'Suit')+' · Line '+(items.size+1)),cost,mat,p,price,qty,left});
       if(p){
         if(!closed&&left>0&&!['CANCELLED','RETURNED'].includes(i.itemStatus)){
           o.units+=money(left);o.productIds.push(i.productId);
         }
         product+=price;pc+=Math.round(qty*cost)}
-      else{sewing+=price;sc+=Math.round(qty*cost);mc+=Math.round(qty*mat);o.suits+=left}
+      else{sewing+=price;sc+=Math.round(qty*cost);mc+=Math.round(qty*mat);if(!closed)o[waist(i)?"waistcoats":"suits"]+=pieces(i)}
       if(left>0&&!closed&&['CANCELLED','RETURNED'].includes(i.itemStatus)) invalid=true;
       if(left>0&&!closed&&!['CANCELLED','RETURNED'].includes(i.itemStatus)){
         const out=i.itemStatus==='DELIVERED';

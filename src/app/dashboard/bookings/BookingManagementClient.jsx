@@ -1,4 +1,5 @@
 "use client";
+import {waist, waistOption, pieces, garmentCounts, ticketData, heading} from "../../../lib/garments.mjs";
 import ProductCamera from "@/components/ProductCamera";
 import { wholeBooking, grossRupees, splitRupees, wholeInput } from "@/lib/wholeRupees.mjs";
 import MeasurementSyncDialog from "@/components/measurements/MeasurementSyncDialog";
@@ -225,7 +226,7 @@ function BookingListPrint({ bookings, dateFrom, dateTo }) {
                         <th style={{ border: '1px solid #555', padding: '4px 6px', textAlign: 'left', width: '9%' }}>Booking Date</th>
                         <th style={{ border: '1px solid #555', padding: '4px 6px', textAlign: 'left', width: '9%' }}>Delivery Date</th>
                         <th style={{ border: '1px solid #555', padding: '4px 6px', textAlign: 'left', width: '10%' }}>Tailor Name</th>
-                        <th style={{ border: '1px solid #555', padding: '4px 6px', textAlign: 'left', width: '10%' }}>Suit Qty</th>
+                        <th style={{ border: '1px solid #555', padding: '4px 6px', textAlign: 'left', width: '10%' }}>Garment Qty</th>
                         <th style={{ border: '1px solid #555', padding: '4px 6px', textAlign: 'left', width: '15%' }}>Notes</th>
                     </tr>
                 </thead>
@@ -354,7 +355,7 @@ function CustomerBill({ booking, branch }) {
                                         ? (item.quantity > 1 ? parseFloat(item.totalPrice || 0) / item.quantity : parseFloat(item.totalPrice || 0))
                                         : parseFloat(item.unitPrice || 0);
                                     
-                                    const isWskot = item.stitchingType === "WAISTCOAT" || (!item.qameez_lambai && item.wskot_lambai);
+                                    const isWskot = waist(item);
                                     const itemType = isWskot ? "Waistcoat" : "Suit";
                                     const description = isStitch
                                         ? <>
@@ -558,7 +559,7 @@ function MergedCustomerBill({ bookings, branch }) {
                                     ? (item.quantity > 1 ? parseFloat(item.totalPrice || 0) / item.quantity : parseFloat(item.totalPrice || 0))
                                     : parseFloat(item.unitPrice || 0);
                                 
-                                const isWskot = item.stitchingType === "WAISTCOAT" || (!item.qameez_lambai && item.wskot_lambai);
+                                const isWskot = waist(item);
                                 const itemType = isWskot ? "Waistcoat" : "Suit";
                                 const description = isStitch
                                     ? <>
@@ -697,9 +698,7 @@ function TailorTicket({ booking, measurements, branch }) {
 
     const stitchingItems = (booking.items || []).filter(item => !item.productId);
     const totalSuitsQty = stitchingItems.reduce((sum, item) => sum + activeSuitQuantity(item), 0);
-    const itemsToRender = stitchingItems.length > 0 
-        ? stitchingItems.slice(0, 1) 
-        : (booking.items && booking.items.length > 0 ? [booking.items[0]] : [{}]);
+    const itemsToRender = stitchingItems.filter(pieces);
     const displaySuitQty = totalSuitsQty > 0 ? totalSuitsQty : (booking.items?.[0]?.quantity || 1);
 
     return (
@@ -744,7 +743,7 @@ function TailorTicket({ booking, measurements, branch }) {
                             <span>{fmt(booking.deliveryDate)}</span>
                         </td>
                         <td style={{ ...cell, width: '33.34%' }}>
-                            <span style={{ fontWeight: 700, marginRight: 4 }}>Suit Qty:</span>
+                            <span style={{ fontWeight: 700, marginRight: 4 }}>Garment Qty:</span>
                             <span style={{ fontWeight: 800 }}>{displaySuitQty}</span>
                         </td>
                     </tr>
@@ -763,8 +762,8 @@ function TailorTicket({ booking, measurements, branch }) {
 
             {/* Measurements & Notes Grid */}
             {itemsToRender.map((item, idx) => {
-                const isWskot = item?.stitchingType === "WAISTCOAT" || (!item?.qameez_lambai && item?.wskot_lambai);
-                const src = item || {};
+                const isWskot = waist(item);
+                const src = ticketData(item, measurements);
 
                 const rightRows = isWskot ? [
                     ['واسکٹ لمبائی', src?.wskot_lambai || ''],
@@ -799,6 +798,7 @@ function TailorTicket({ booking, measurements, branch }) {
 
                 return (
                     <div key={idx} style={{ border: '1px solid #000', marginBottom: 8, pageBreakInside: 'avoid', breakInside: 'avoid' }}>
+                        <strong>{heading(item,src)}</strong>
                         <div style={{ display: 'flex', alignItems: 'stretch' }}>
                             {/* ── Left Column: Notes & Order Note ── */}
                             <div style={{ flex: '0 0 28%', borderRight: '1px solid #000', display: 'flex', flexDirection: 'column' }}>
@@ -1812,7 +1812,7 @@ ${periodHtml}
             <th style="width:9%">Booking Date</th>
             <th style="width:9%">Delivery Date</th>
             <th style="width:9%">Tailor Name</th>
-            <th style="width:8%">Suit Qty</th>
+            <th style="width:8%">Garment Qty</th>
             <th style="width:10%">Notes</th>
         </tr>
     </thead>
@@ -1941,9 +1941,7 @@ ${periodHtml}
             const tailors = (booking.staff || []).filter(s => s.role === 'TAILOR').map(s => s.customer?.name).join(', ');
             const cutters = (booking.staff || []).filter(s => s.role === 'CUTTER').map(s => s.customer?.name).join(', ');
             const stitchingItems = (booking.items || []).filter(item => !item.productId);
-            const itemsToRender = stitchingItems.length > 0 
-                ? stitchingItems.slice(0, 1) 
-                : (booking.items && booking.items.length > 0 ? [booking.items[0]] : [{}]);
+            const itemsToRender = stitchingItems.filter(pieces);
 
             const getStitchingBoxes = (item = {}) => {
                 const boxes = [];
@@ -1962,8 +1960,8 @@ ${periodHtml}
             const totalSuitsQty = stitchingItems.reduce((sum, item) => sum + activeSuitQuantity(item), 0);
 
             const itemsHtml = itemsToRender.map((item, idx) => {
-                const isWskot = item?.stitchingType === "WAISTCOAT" || (!item?.qameez_lambai && item?.wskot_lambai);
-                const src = item || {};
+                const isWskot = waist(item);
+                const src = ticketData(item, meas);
 
                 const rightFields = isWskot ? [
                     ['واسکٹ لمبائی', src?.wskot_lambai],
@@ -2004,7 +2002,7 @@ ${periodHtml}
                 const displayNotes = [measNotes, itemNotes && itemNotes !== measNotes ? itemNotes : null].filter(Boolean).join('\n\n');
 
                 return `
-                <div class="suit">
+                <div class="suit"><strong>${heading(item,src)}</strong>
                     <div class="suit-body">
                         <div class="col-left">
                             <div class="notes-area">
@@ -2086,7 +2084,7 @@ ${periodHtml}
                                     <tr>
                                         <td style="border:1px solid #000;padding:10px 8px;width:33.33%"><b>Booking Date:</b> ${fmt(booking.bookingDate)}</td>
                                         <td style="border:1px solid #000;padding:10px 8px;width:33.33%"><b>Delivery Date:</b> ${fmt(booking.deliveryDate)}</td>
-                                        <td style="border:1px solid #000;padding:10px 8px;width:33.34%"><b>Suit Qty:</b> <b>${totalSuitsQty > 0 ? totalSuitsQty : (itemsToRender[0]?.quantity || 1)}</b></td>
+                                        <td style="border:1px solid #000;padding:10px 8px;width:33.34%"><b>Garment Qty:</b> <b>${totalSuitsQty > 0 ? totalSuitsQty : (itemsToRender[0]?.quantity || 1)}</b></td>
                                     </tr>
                                 </table>
                             </td>
@@ -2229,7 +2227,7 @@ ${allBookingsHtml}
                 const unitPr = isStitch
                     ? (item.quantity > 1 ? parseFloat(item.totalPrice || 0) / item.quantity : parseFloat(item.totalPrice || 0))
                     : parseFloat(item.unitPrice || 0);
-                const isWskot = item.stitchingType === "WAISTCOAT" || (!item.qameez_lambai && item.wskot_lambai);
+                const isWskot = waist(item);
                 const itemType = isWskot ? "Waistcoat" : "Suit";
                 const optNames = (item.selectedOptions || []).map(so => so.stitchingOption?.name).filter(Boolean).join(', ');
                 const desc = isStitch
@@ -2491,7 +2489,7 @@ ${allBookingsHtml}
                     const unitPr = isStitch
                         ? (item.quantity > 1 ? parseFloat(item.totalPrice || 0) / item.quantity : parseFloat(item.totalPrice || 0))
                         : parseFloat(item.unitPrice || 0);
-                    const isWskot = item.stitchingType === "WAISTCOAT" || (!item.qameez_lambai && item.wskot_lambai);
+                    const isWskot = waist(item);
                     const itemType = isWskot ? "Waistcoat" : "Suit";
                     const optNames = (item.selectedOptions || []).map(so => so.stitchingOption?.name).filter(Boolean).join(', ');
                     const desc = isStitch
@@ -3197,6 +3195,10 @@ window.onload = function() {
         const ids = item.selectedOptionIds || [];
         const exists = ids.includes(optionId);
         item.selectedOptionIds = exists ? ids.filter(id => id !== optionId) : [...ids, optionId];
+        const isCoatOption = id => waistOption(stitchingOptions.find(o=>Number(o.id)===Number(id))?.name);
+        if (isCoatOption(optionId)) {
+            item.stitchingType = item.selectedOptionIds.some(isCoatOption) ? "WAISTCOAT" : "SUIT";
+        }
         item.unitPrice = calculateUnitPrice(item, stitchingOptions);
         item.totalPrice = cartGross(item);
         setCartItems(newItems);
@@ -4237,22 +4239,7 @@ window.onload = function() {
         return db - da;
     });
 
-    const filteredSuitCount = filteredBookings.reduce((sum, b) =>
-        sum + (["CANCELLED", "RETURNED"].includes(b.status)
-            ? 0
-            : (b.items || [])
-                .filter(i => !i.productId)
-                .reduce((s, i) => s + activeSuitQuantity(i), 0)
-        ), 0);
-
-    const pendingSuitCount = filteredBookings.reduce((sum, b) =>
-        sum + (["CANCELLED", "RETURNED"].includes(b.status)
-            ? 0
-            : (b.items || [])
-                .filter(i => !i.productId &&
-                    i.itemStatus !== "DELIVERED")
-                .reduce((s, i) => s + activeSuitQuantity(i), 0)
-        ), 0);
+    const {filteredSuitCount,pendingSuitCount,coats,pendingCoats} = garmentCounts(filteredBookings);
 
     const unconfirmedBookingsCount = (bookings || []).filter(b => {
         const matchesBranch = selectedBranchId === "ALL" || String(b.branchId) === String(selectedBranchId);
@@ -7208,7 +7195,7 @@ window.onload = function() {
                                                 : (checkoutQuantities[item.id] !== undefined ? checkoutQuantities[item.id] : maxDeliverNow);
                                             const pendingAfter = Math.max(0, totalQty - alreadyDeliv - currentDeliverVal);
 
-                                            const isWskot = item.stitchingType === "WAISTCOAT" || (!item.qameez_lambai && item.wskot_lambai);
+                                            const isWskot = waist(item);
                                             const itemType = item.productId ? "Product" : (isWskot ? "Waistcoat" : "SUIT");
                                             const optionsStr = (item.selectedOptions || []).map(o => o.stitchingOption?.name).filter(Boolean).join(', ');
                                             
@@ -7731,6 +7718,8 @@ window.onload = function() {
                         label={`${filteredSuitCount} total suit${filteredSuitCount !== 1 ? 's' : ''}`}
                         sx={{ bgcolor: '#cffafe', color: '#0e7490', fontWeight: 600, borderRadius: 2 }}
                     />
+                    <Chip label={`${coats} waistcoats · ${pendingCoats} pending`}
+                        sx={{ bgcolor: '#e0e7ff', color: '#3730a3', fontWeight: 600, borderRadius: 2 }} />
                     <Chip
                         label={`${pendingSuitCount} pending suit${pendingSuitCount !== 1 ? 's' : ''}`}
                         sx={{
@@ -9176,7 +9165,7 @@ window.onload = function() {
                                         {selectedBooking.items?.map((item, idx) => {
                                             const statusColors = { PENDING: "#f59e0b", READY: "#10b981", COMPLETED: "#059669", RETURNED: "#ef4444", DELIVERED: "#059669", CANCELLED: "#ef4444" };
                                             const sc = statusColors[item.itemStatus || "PENDING"] || "#6b7280";
-                                            const isWskot = item.stitchingType === "WAISTCOAT" || (!item.qameez_lambai && item.wskot_lambai);
+                                            const isWskot = waist(item);
                                             const isStitch = (item.selectedOptions || []).length > 0 || !item.productId;
                                             const itemType = isStitch ? (isWskot ? "Waistcoat" : "Suit") : "";
                                             return (

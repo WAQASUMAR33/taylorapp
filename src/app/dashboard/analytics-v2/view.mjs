@@ -83,13 +83,13 @@ export function mount(root,data,refresh,filters={},simulate){
   const all=branch?summarize(data,'',from,to):z;
   const comparisons=codes.map(c=>[c,c===branch?z:summarize(data,c,from,to)]);
   byBranch=branch?[]:comparisons;
-  const headers=['Branch','Orders','Suits','Net receipts','Product profit','Stitching profit','Expenses','Net profit','Filter'];
+  const headers=['Branch','Orders','Suits / Waistcoats','Net receipts','Product profit','Stitching profit','Expenses','Net profit','Filter'];
   const comparison='<section class="branchCompare"><h3>Branch profit '+u('برانچ کے حساب سے منافع')+'</h3>'+
     '<p>All branches · '+from+' – '+to+' · Rs. · Product and stitching profits are shown before branch expenses.</p>'+
     '<div class="brLine brHead">'+headers.map(h=>'<span>'+h+'</span>').join('')+'</div>'+
     [...comparisons,['',all]].map(([c,a],i)=>{
       const active=c===branch,ok=net(a)!=null;
-      const fields=[c?branchName(c):'All branches',a.bills.length,total(a.bills,b=>b.suits),fmt(a.received),fmt(ok?a.pp:null),fmt(ok?a.sp:null),fmt(a.expense),breakdown(a),
+      const fields=[c?branchName(c):'All branches',a.bills.length,total(a.bills,b=>b.suits)+' / '+total(a.bills,b=>b.waistcoats||0),fmt(a.received),fmt(ok?a.pp:null),fmt(ok?a.sp:null),fmt(a.expense),breakdown(a),
         active?'<strong>Selected ✓</strong>':button('focusBranch'+i,c?'Filter branch':'Show all')];
       return '<div class="brLine'+(!c?' brSum':'')+(active?' brActive':'')+'">'+fields.map((v,j)=>'<span data-label="'+headers[j]+'">'+v+'</span>').join('')+'</div>';
     }).join('')+(all.partial||comparisons.some(([,v])=>v.partial)?'<small>* Partial profit · Some payments need review.</small>':'')+'</section>';
@@ -108,7 +108,8 @@ export function mount(root,data,refresh,filters={},simulate){
     '<div class="orderRow">'+button('active','<b>'+z.active.length+'</b> '+labels.active+' <small>All dates · تمام تاریخیں</small><strong>›</strong>','activeOrders')+
     button('old','<b>'+z.old.length+'</b> '+labels.old+' <small>Over 30 days at shop · ۳۰ دن سے زیادہ</small><strong>'+(z.old.some(b=>b.shop==null)?'Check / جانچ':rs(total(z.old,b=>b.shop)))+' ›</strong>','old')+'</div>'+
     '<div class="activity">'+button('orders',labels.orders+' <b>'+z.bills.length+'</b>')+
-    '<span>'+'Suits'+' <b>'+total(z.bills,b=>b.suits)+'</b></span>'+
+    '<span>Suits <b>'+total(z.bills,b=>b.suits)+'</b></span>'+
+    '<span>Waistcoats / واسکٹ <b>'+total(z.bills,b=>b.waistcoats||0)+'</b></span>'+
     button('done',labels.done+' <b>'+z.bills.filter(b=>b.delivered&&!b.open).length+'</b>')+
     button('pending',labels.pending+' <b>'+z.bills.filter(b=>b.open).length+'</b>')+'</div>'+
     comparison+'<h3 class="paidTitle">Profit on payments received '+u('وصولی پر منافع')+'</h3>'+
@@ -129,7 +130,7 @@ export function mount(root,data,refresh,filters={},simulate){
   return '<section class="booked"><div class="line"><h3>Sales overview</h3>'+button('sales','Total sales &nbsp; <b>'+rs(z.sales)+'</b> ›','salesTotal')+'</div>'+
    '<p>Paid and unpaid bookings · After discounts and returns</p><div class="cards">'+
    box('clothSales',0,rs(z.clothSales),z.bills.filter(b=>b.units>0).length+' product bookings')+
-   box('tailorSales',1,rs(z.tailorSales),fmt(total(z.bills,b=>b.suits)*100)+' suits')+
+   box('tailorSales',1,rs(z.tailorSales),total(z.bills,b=>b.suits)+' suits · '+total(z.bills,b=>b.waistcoats||0)+' waistcoats')+
    box('units',2,quantityFmt(z.units),z.styles+' distinct products · Net of returns')+
    box('discounts',3,rs(z.discounts),'Already deducted from sales')+'</div>'+
    (z.sales!==z.clothSales+z.tailorSales?'<small>Sales split needs review. Check the sales breakdown in Bookings.</small>':'')+'</section>';
@@ -296,9 +297,9 @@ export function mount(root,data,refresh,filters={},simulate){
   if(k==='expense'){cols=['Date','Branch','Expense / خرچ','Rs.'];rows=z.expenses.map(e=>[e.date,e.code,e.title,fmt(e.value)])}
   if(['clothSales','tailorSales','units','discounts'].includes(k)){
     const disc=k==='discounts';
-    cols=['Date','Branch','Booking','Customer',...(disc?['Product discount','Stitching discount','Total discount']:k==='tailorSales'?['Suits','Stitching sales']:['Quantity','Product sales'])];
-    rows=z.bills.filter(b=>disc?b.productDiscount||b.sewingDiscount:k==='tailorSales'?b.suits||b.sewing:b.units||b.product)
-      .map(b=>[b.date,b.code,b.no,b.name,...(disc?[fmt(b.productDiscount),fmt(b.sewingDiscount),fmt(b.productDiscount+b.sewingDiscount)]:k==='tailorSales'?[b.suits,fmt(b.sewing)]:[quantityFmt(b.units),fmt(b.product)])]);
+    cols=['Date','Branch','Booking','Customer',...(disc?['Product discount','Stitching discount','Total discount']:k==='tailorSales'?['Suits','Waistcoats','Stitching sales']:['Quantity','Product sales'])];
+    rows=z.bills.filter(b=>disc?b.productDiscount||b.sewingDiscount:k==='tailorSales'?b.suits||b.waistcoats||b.sewing:b.units||b.product)
+      .map(b=>[b.date,b.code,b.no,b.name,...(disc?[fmt(b.productDiscount),fmt(b.sewingDiscount),fmt(b.productDiscount+b.sewingDiscount)]:k==='tailorSales'?[b.suits,b.waistcoats||0,fmt(b.sewing)]:[quantityFmt(b.units),fmt(b.product)])]);
     d.querySelector('.netSummary').innerHTML='<b>'+labels[k]+' · '+(k==='units'?quantityFmt(z.units):rs(z[k]))+'</b> &nbsp; '+from+' — '+to;
     d.querySelector('input').placeholder='Search customer or booking';
   }
