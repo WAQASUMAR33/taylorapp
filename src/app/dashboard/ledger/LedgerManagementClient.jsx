@@ -108,6 +108,7 @@ export default function LedgerManagementClient({
     const [entries, setEntries] = useState(initialEntries);
     const [totalCount, setTotalCount] = useState(initialTotalCount || 0);
     const [totals, setTotals] = useState(initialTotals || { debit: 0, credit: 0 });
+    const [entryBranch, setEntryBranch] = useState("");
     const [selectedBranchId, setSelectedBranchId] = useState("ALL");
     const [initialBalance, setInitialBalance] = useState(0);
 
@@ -416,13 +417,14 @@ export default function LedgerManagementClient({
         setModalCustomerSearchInput("");
         setDebouncedModalCustomerSearch("");
         setError("");
+        setEntryBranch(["1", "2"].includes(String(selectedBranchId)) ? String(selectedBranchId) : "");
         setShowForm(true);
     };
 
     const handleClose = () => { if (!loading) setShowForm(false); };
 
     const handleSubmit = async () => {
-        if (isAdmin && ![1, 2].includes(Number(selectedBranchId))) {
+        if (isAdmin && ![1, 2].includes(Number(entryBranch))) {
             setError("Select GR or GC before creating a transaction.");
             return;
         }
@@ -436,7 +438,7 @@ export default function LedgerManagementClient({
                 body: JSON.stringify({
                     ...formData,
                     branchId: isAdmin
-                        ? Number(selectedBranchId)
+                        ? Number(entryBranch)
                         : Number(session?.user?.branchId)
                 }),
             });
@@ -1090,7 +1092,18 @@ export default function LedgerManagementClient({
                     )}
 
                     <Grid container spacing={2}>
-                        {/* Row 1: Account & Entry Date */}
+                        <Grid size={{ xs: 12 }} hidden={!isAdmin}>
+                            {isAdmin && (
+                                <TextField select required fullWidth size="small"
+                                    label={formData.type === "CREDIT" ? "Receiving Branch" : "Debit Branch"}
+                                    value={entryBranch}
+                                    onChange={(e) => { setEntryBranch(e.target.value); setError(""); }}>
+                                    <MenuItem value="1">Dinga (GR)</MenuItem>
+                                    <MenuItem value="2">Kharian (GC)</MenuItem>
+                                </TextField>
+                            )}
+                        </Grid>
+                            {/* Row 1: Account & Entry Date */}
                         <Grid size={{ xs: 12, sm: 8 }}>
                             <Autocomplete
                                 size="small"

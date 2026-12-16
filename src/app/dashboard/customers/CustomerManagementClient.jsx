@@ -395,6 +395,7 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
     const [ledgerDateTo, setLedgerDateTo] = useState("");
 
     // New Ledger Entry Modal State
+    const [entryBranch, setEntryBranch] = useState("");
     const [addLedgerOpen, setAddLedgerOpen] = useState(false);
     const [addLedgerCustomer, setAddLedgerCustomer] = useState(null);
     const [addLedgerType, setAddLedgerType] = useState("CREDIT");
@@ -407,6 +408,7 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
         const targetCustomer = customer?.id
             ? (customers.find((c) => String(c.id) === String(customer.id)) || customer)
             : ((customers && customers.length > 0) ? customers[0] : null);
+        setEntryBranch("");
         setAddLedgerCustomer(targetCustomer);
         setAddLedgerType("CREDIT");
         setAddLedgerAmount("");
@@ -438,6 +440,10 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
             return;
         }
 
+        if (isAdmin && ![1, 2].includes(Number(entryBranch))) {
+            setAddLedgerError("Select Dinga (GR) or Kharian (GC).");
+            return;
+        }
         setAddLedgerLoading(true);
         setAddLedgerError("");
 
@@ -447,6 +453,7 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     customerId: addLedgerCustomer.id,
+                    ...(isAdmin ? { branchId: Number(entryBranch) } : {}),
                     type: addLedgerType,
                     paymentMethod: "CASH",
                     amount: parseFloat(addLedgerAmount),
@@ -3876,6 +3883,15 @@ export default function CustomerManagementClient({ initialCustomers, initialTota
                         )}
 
                         <Box sx={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                            {isAdmin && (
+                                <TextField select required fullWidth size="small"
+                                    label={addLedgerType === "CREDIT" ? "Receiving Branch" : "Debit Branch"}
+                                    value={entryBranch}
+                                    onChange={(e) => { setEntryBranch(e.target.value); setAddLedgerError(""); }}>
+                                    <MenuItem value="1">Dinga (GR)</MenuItem>
+                                    <MenuItem value="2">Kharian (GC)</MenuItem>
+                                </TextField>
+                            )}
                             {/* Row 1: Account, Entry Type, Amount */}
                             <Box sx={{ display: "flex", gap: 2, flexDirection: { xs: "column", md: "row" }, alignItems: "center" }}>
                                 {/* Fixed Customer */}
