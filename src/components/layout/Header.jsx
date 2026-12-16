@@ -1,7 +1,8 @@
 "use client";
+import ProductCamera from "@/components/ProductCamera";
 
 import { useState } from "react";
-import { Bell, Search, User, Plus, LogOut, Settings, Store } from "lucide-react";
+import { Bell, User, Plus, LogOut, Settings, Store } from "lucide-react";
 import { useSession, signOut } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import {
@@ -81,6 +82,7 @@ export default function Header() {
                 <TextField
                     fullWidth
                     placeholder="Search bookings, customers, fabrics..."
+                    inputProps={{"aria-label":"Search bookings, customers, fabrics"}}
                     variant="outlined"
                     size="small"
                     value={searchValue}
@@ -89,7 +91,10 @@ export default function Header() {
                     InputProps={{
                         startAdornment: (
                             <InputAdornment position="start">
-                                <Search size={18} color="#64748B" />
+                                <ProductCamera compact action="Search products" onPick={(_,code)=>{
+                                    setSearchValue(code);
+                                    router.push("/dashboard/search?scan=1&q="+encodeURIComponent(code));
+                                }} />
                             </InputAdornment>
                         ),
                         endAdornment: (
@@ -154,7 +159,7 @@ export default function Header() {
                     variant="contained"
                     size="small"
                     startIcon={<Plus size={16} />}
-                    onClick={() => router.push("/dashboard/bookings?new=true")}
+                    className="grace-create" aria-label="New Booking" onClick={() => router.push("/dashboard/bookings?new=true")}
                     sx={{
                         display: { xs: "none", sm: "inline-flex" },
                         borderRadius: 0,
@@ -167,7 +172,7 @@ export default function Header() {
                         boxShadow: "0 2px 6px rgba(37, 99, 235, 0.25)",
                     }}
                 >
-                    New Booking
+                    <span className="grace-add">New Booking</span>
                 </Button>
 
                 {/* Notifications Icon Button */}
@@ -189,11 +194,11 @@ export default function Header() {
                 </Tooltip>
 
                 {/* Subtle vertical divider */}
-                <Box sx={{ width: 1, height: 26, bgcolor: "divider" }} />
+                <Box className="grace-rule" sx={{ width: 1, height: 26, bgcolor: "divider" }} />
 
                 {/* User Profile trigger with Dropdown Menu */}
                 <Box
-                    onClick={handleUserMenuOpen}
+                    className="grace-profile" onClick={handleUserMenuOpen}
                     sx={{
                         display: "flex",
                         alignItems: "center",

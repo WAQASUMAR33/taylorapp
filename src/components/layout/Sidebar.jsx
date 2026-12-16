@@ -625,7 +625,7 @@ export default function Sidebar({ collapsed, setCollapsed, drawerWidth, collapse
                         </ListItemIcon>
                         {!collapsed && (
                             <ListItemText
-                                primary="Collapse Sidebar"
+                                primary={<><span className="grace-collapse">Collapse Sidebar</span><span className="grace-close">Close menu</span></>}
                                 primaryTypographyProps={{ fontSize: "0.8rem", fontWeight: 500 }}
                             />
                         )}

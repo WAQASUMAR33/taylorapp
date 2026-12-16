@@ -592,7 +592,7 @@ export default function MeasurementManagementClient({ initialMeasurements = [], 
                             <InputAdornment position="start" sx={{ color: "text.secondary", mr: 1 }}><Search size={18} /></InputAdornment>
                         ),
                     }}
-                    sx={{ minWidth: 400, bgcolor: "background.paper", "& .MuiOutlinedInput-root": { borderRadius: 2 } }}
+                    sx={{ minWidth: {xs:0,md:400}, bgcolor: "background.paper", "& .MuiOutlinedInput-root": { borderRadius: 2 } }}
                 />
                 <Button
                     variant="contained"

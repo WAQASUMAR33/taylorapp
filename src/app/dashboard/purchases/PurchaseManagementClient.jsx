@@ -1,4 +1,5 @@
 "use client";
+import ProductCamera from "@/components/ProductCamera";
 import { lineRupees, wholeInput } from "@/lib/wholeRupees.mjs";
 
 import { formatMoney } from "@/lib/formatMoney.mjs";
@@ -448,6 +449,8 @@ export default function PurchaseManagementClient({ initialPurchases, loadSupplie
                                     {formData.items.map((item, idx) => (
                                         <TableRow key={idx}>
                                             <TableCell sx={{ py: 1 }}>
+                                                <ProductCamera products={products || []}
+                                                    onPick={product=>handleItemChange(idx,"productId",product.id)} />
                                                 <Autocomplete
                                                     size="small"
                                                     options={products || []}

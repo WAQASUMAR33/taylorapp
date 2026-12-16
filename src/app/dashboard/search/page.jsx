@@ -21,7 +21,8 @@ export const metadata = {
 };
 
 export default async function SearchPage({ searchParams }) {
-    const { q: query } = await searchParams || {};
+    const { q: query, scan } = await searchParams || {};
+    const productOnly = scan === "1" && typeof query === "string";
 
     if (!query) {
         return (
@@ -36,7 +37,7 @@ export default async function SearchPage({ searchParams }) {
 
     // Parallel data fetching
     const [customers, bookings, products] = await Promise.all([
-        prisma.customer.findMany({
+        productOnly ? [] : prisma.customer.findMany({
             where: {
                 OR: [
                     { name: { contains: query } },
@@ -46,7 +47,7 @@ export default async function SearchPage({ searchParams }) {
             },
             take: 5
         }),
-        prisma.booking.findMany({
+        productOnly ? [] : prisma.booking.findMany({
             where: {
                 OR: [
                     { bookingNumber: { contains: query } },
@@ -57,7 +58,7 @@ export default async function SearchPage({ searchParams }) {
             take: 5
         }),
         prisma.product.findMany({
-            where: {
+            where: productOnly ? {OR:[{sku:query}]} : {
                 OR: [
                     { name: { contains: query } },
                     { sku: { contains: query } }

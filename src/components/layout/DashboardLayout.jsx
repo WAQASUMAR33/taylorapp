@@ -1,6 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
+import { Drawer, IconButton, useMediaQuery } from "@mui/material";
+import { Menu as MenuIcon } from "lucide-react";
+import { usePathname } from "next/navigation";
+import "./grace-responsive.css";
 import Sidebar from "./Sidebar";
 import Header from "./Header";
 import { Box, CssBaseline } from "@mui/material";
@@ -12,20 +16,29 @@ export default function DashboardLayout({ children }) {
     const [collapsed, setCollapsed] = useState(false);
     const sidebarWidth = collapsed ? COLLAPSED_WIDTH : DRAWER_WIDTH;
 
+    const narrow = useMediaQuery("(max-width: 1199px)");
+    const [open, show] = useState(false);
+    const path = usePathname();
+    useEffect(() => { show(false); }, [path, narrow]);
+    const navigation = <Sidebar collapsed={narrow ? false : collapsed}
+        setCollapsed={narrow ? () => show(false) : setCollapsed}
+        drawerWidth={DRAWER_WIDTH} collapsedDrawerWidth={COLLAPSED_WIDTH} />;
     return (
         <>
             <CssBaseline />
 
-            {/* Fixed sidebar */}
-            <Sidebar
-                collapsed={collapsed}
-                setCollapsed={setCollapsed}
-                drawerWidth={DRAWER_WIDTH}
-                collapsedDrawerWidth={COLLAPSED_WIDTH}
-            />
-
-            {/* Content column — sits to the right of the fixed sidebar */}
-            <Box
+            {narrow ? (
+                <Drawer open={open} onClose={() => show(false)}
+                    ModalProps={{keepMounted:true}}
+                    sx={{"& .MuiDrawer-paper":{width:260,maxWidth:"92vw"},
+                         "& nav":{position:"relative",height:"100%",maxWidth:"100%"},
+                         "& .MuiListItemButton-root":{minHeight:44}}}>
+                    <div style={{height:"100%"}} onClick={e => {
+                        if(e.target.closest("a[href]")) show(false);
+                    }}>{navigation}</div>
+                </Drawer>
+            ) : navigation}
+            <Box className="grace-shell"
                 sx={{
                     marginLeft: `${sidebarWidth}px`,
                     width: `calc(100% - ${sidebarWidth}px)`,
@@ -39,7 +52,13 @@ export default function DashboardLayout({ children }) {
             >
                 {/* Sticky header */}
                 <Box sx={{ position: 'sticky', top: 0, zIndex: 100, flexShrink: 0 }}>
-                    <Header />
+                    <div className="grace-bar">
+                        <IconButton className="grace-menu" aria-label="Open navigation"
+                            aria-expanded={open} onClick={() => show(true)}>
+                            <MenuIcon size={23} />
+                        </IconButton>
+                        <Header />
+                    </div>
                 </Box>
 
                 {/* Full-width, full-height page content */}

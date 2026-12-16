@@ -1261,7 +1261,7 @@ export default function ReceivingTransactionsClient({ initialData, branches = []
                     </Box>
                 ) : (
                     <Box sx={{ width: "100%", overflowX: "auto" }}>
-                        <Box sx={{ minWidth: 960, width: "100%" }}>
+                        <Box className="grace-roster" sx={{ minWidth: 960, width: "100%" }}>
                             {transactions.map((tx, idx) => {
                                 const isFirst = idx === 0;
                                 const amtNum = parseFloat(tx.amount || 0);

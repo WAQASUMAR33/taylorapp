@@ -1,4 +1,5 @@
 "use client";
+import ProductCamera from "@/components/ProductCamera";
 
 import { formatMoney } from "@/lib/formatMoney.mjs";
 
@@ -1047,6 +1048,9 @@ ${Array(Math.max(1, printQty)).fill(sticker).join("\n")}
 
             {/* ── Action bar ─────────────────────────────────── */}
             <Box sx={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", mb: 3, gap: 2 }}>
+                <ProductCamera products={products || []} action="Find product"
+                    stock={product=>getProductBranchStock(product,selectedBranchId)}
+                    onPick={product=>setSearchQuery(product.sku || product.barcode)} />
                 <TextField
                     placeholder="Search by name, code or barcode…"
                     variant="outlined"
@@ -2320,6 +2324,12 @@ ${Array(Math.max(1, printQty)).fill(sticker).join("\n")}
                         </Alert>
                     )}
 
+                    <ProductCamera products={products || []} disabled={quickTransferLoading}
+                        onPick={product=>{
+                            setQuickTransferError("");
+                            setQuickTransferProductId(String(product.id));
+                            setQuickTransferInput(product.name+" ("+(product.sku || "")+")");
+                        }} />
                     <Autocomplete
                         fullWidth
                         size="small"

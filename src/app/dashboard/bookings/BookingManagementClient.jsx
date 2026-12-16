@@ -1,4 +1,5 @@
 "use client";
+import ProductCamera from "@/components/ProductCamera";
 import { wholeBooking, grossRupees, splitRupees, wholeInput } from "@/lib/wholeRupees.mjs";
 import MeasurementSyncDialog from "@/components/measurements/MeasurementSyncDialog";
 import { outdatedMeasurementItems } from "@/lib/bookingMeasurementSync.mjs";
@@ -4285,7 +4286,7 @@ window.onload = function() {
             fullWidth
             PaperProps={{ sx: { borderRadius: 3, maxHeight: '95vh' } }}
         >
-            <DialogTitle sx={{
+            <DialogTitle className="grace-book-title" sx={{
                 fontWeight: 700, borderBottom: '1px solid', borderColor: 'divider', pt: 2.5, pb: 2,
                 display: 'flex', justifyContent: 'space-between', alignItems: 'center',
                 background: 'linear-gradient(135deg, #f8fafc 0%, #f0f4ff 100%)'
@@ -4879,7 +4880,7 @@ window.onload = function() {
                             </Alert>
                         ) : (
                             /* Barcode scanner / product name filter */
-                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1.5 }}>
+                            <Box sx={{ display: 'flex', flexWrap:'wrap', alignItems: 'center', gap: 1.5, mb: 1.5 }}>
                                 <Autocomplete
                                     freeSolo
                                     size="small"
@@ -4950,8 +4951,10 @@ window.onload = function() {
                                             }}
                                         />
                                     )}
-                                    sx={{ width: 340 }}
+                                    sx={{ width: {xs:"100%", sm:340} }}
                                 />
+                                <ProductCamera products={products || []} stock={remainingProductStock} action="Add 1" disabled={loading}
+                                    onPick={product=>{setScanCode("");addProductToItems(product)}} />
                                 {scanStatus && (
                                     <Alert severity={scanStatus.type} sx={{ py: 0, px: 1.5, borderRadius: 2, fontSize: '0.8rem' }} variant="filled">
                                         {scanStatus.msg}
