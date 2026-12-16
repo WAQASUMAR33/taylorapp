@@ -343,3 +343,46 @@ html:has(.grv2 dialog[open]){overflow:hidden}
 .grv2 .goList article summary{cursor:pointer;color:#145549}
 @media(max-width:1080px){.grv2 .goList article{grid-template-columns:repeat(3,minmax(0,1fr))}.grv2 .goTotals{grid-template-columns:1fr 1fr}}
 @media(max-width:650px){.grv2 .goList article{grid-template-columns:repeat(2,minmax(0,1fr));font-size:15px;padding:12px}.grv2 .goTotals>div{padding:8px;font-size:14px}.grv2 .goPanel .goPrint{width:100%}.grv2 .goPanel .tools select{flex:1;min-width:0}}
+.grv2 dialog.rrPanel[open][aria-labelledby="gv-title"]{background:#f3f6f8;color:#18353d;font:16px/1.48 "Segoe UI",Arial,sans-serif;padding:0 clamp(12px,3vw,64px) 40px}
+.grv2 dialog.rrPanel[open]>.line{background:#f3f6f8;gap:10px;justify-content:flex-end;padding:18px 0 14px;position:static;border-color:#ccdadd}
+.grv2 dialog.rrPanel[open]>.line h3{margin-right:auto;font-size:25px;line-height:1.3;letter-spacing:-.35px}
+.grv2 .rrPanel .rrScope{display:block;font:500 14px/1.6 "Segoe UI",sans-serif;letter-spacing:0;color:#506775;margin-top:5px}
+.grv2 .rrPanel>.line button{min-height:43px;padding:8px 17px;font-size:15px;font-weight:600;border-radius:9px}
+.grv2 .rrPanel button.rrPrint{background:#075c52;color:white;border-color:#075c52}
+.grv2 .rrPanel button.rrPrint:hover{background:#06463e}
+.grv2 dialog.rrPanel[open] .tools{justify-content:flex-start;margin:18px 0 12px}
+.grv2 dialog.rrPanel[open] .tools input{width:min(100%,490px);font-size:16px;background:white;padding:12px 15px;border:1px solid #bccdd2}
+.grv2 .rrPanel .netSummary:not(:empty){background:white;margin:14px 0;padding:14px 18px;border:1px solid #d9e3e6;border-radius:12px;overflow:auto}
+.grv2 .rrInfo{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:14px 0;color:#536977;font-size:14px}
+.grv2 .rrInfo strong{color:#163441;font-size:16px}
+.grv2 .rrInfo b{margin-left:auto;color:#095d50;font-size:18px;font-variant-numeric:tabular-nums}
+.grv2 .rrHint{color:#435d68;font-size:14px;margin:0 0 15px}
+.grv2 .rrEmpty{background:white;text-align:center;padding:46px 14px;border-radius:12px}
+.grv2 .rrPanel .rrWrap{max-height:66dvh;overflow:auto;border:1px solid #cedee1;border-radius:12px;background:white}
+.grv2 dialog.rrPanel[open] table.rrTable{font-size:15px;border-collapse:separate;border-spacing:0;line-height:1.45;white-space:normal;width:100%;font-variant-numeric:tabular-nums}
+.grv2 dialog.rrPanel[open] .rrTable :is(th,td){text-align:left;vertical-align:middle;padding:14px 13px;border:0;border-bottom:1px solid #e1e9ed;overflow-wrap:normal;background:transparent;color:inherit}
+.grv2 dialog.rrPanel[open] .rrTable th{background:#173f48;color:white;position:sticky;top:0;z-index:1;font-weight:600;font-size:14px}
+.grv2 dialog.rrPanel[open] .rrTable .rrNum{text-align:right}
+.grv2 .rrTable td.rrNum{white-space:nowrap}
+.grv2 .rrTable td:not(.rrNum)>div{min-width:78px;overflow-wrap:anywhere}
+.grv2 .rrTable td strong{white-space:nowrap;color:#164655}
+.grv2 .rrTable td bdi{font-size:18px;line-height:1.65}
+.grv2 dialog.rrPanel .rrTable small{display:block;color:#526876;font-size:13px;line-height:1.55;margin-top:2px}
+.grv2 .rrTable tbody tr:nth-child(even){background:#f8fbfc}
+.grv2 .rrTable tbody tr:hover{background:#edf7f5}
+.grv2 dialog.rrPanel[open] .rrTable td.rrKey{color:#006155;font-weight:700;background:#00866c0b;font-size:16px}
+.grv2 .rrBadge{display:inline-block;border-radius:7px;padding:4px 9px;font-size:13px;font-weight:600;background:#fff1d9;color:#895000}
+.grv2 .rrDone{color:#16614c;background:#ddf4eb}
+.grv2 .rrPanel .results>button{display:block;margin:16px auto}
+@media(max-width:1000px){
+.grv2 .rrPanel .rrWrap{max-height:none;overflow:visible;background:transparent;border:none}
+.grv2 dialog.rrPanel[open] table.rrTable,.grv2 .rrTable tbody{display:block}
+.grv2 .rrTable thead{display:none}
+.grv2 .rrTable tbody tr:nth-child(n){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));background:white;margin-bottom:14px;border:1px solid #d4e1e6;border-radius:12px;overflow:hidden}
+.grv2 dialog.rrPanel[open] .rrTable tr td:nth-child(n){display:block;text-align:left;padding:10px 12px;white-space:normal;overflow-wrap:anywhere}
+.grv2 .rrTable td::before{display:block;content:attr(data-field);font-size:12px;color:#556b76;margin-bottom:4px}
+.grv2 .rrTable td strong{white-space:normal}
+.grv2 .rrPanel>.line h3{width:100%}
+.grv2 dialog.rrPanel[open]>.line{justify-content:flex-start}
+.grv2 .rrInfo b{margin-left:0}
+}

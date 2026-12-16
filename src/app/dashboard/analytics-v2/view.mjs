@@ -1,3 +1,4 @@
+import {renderReport,reportHeader,printReport} from "./detail.mjs";
 import {selectOld,oldList,printOld} from "./oldOrders.mjs";
 import {paymentGuide} from "./guide.mjs";
 import {correctionBody,saveCorrection} from "./correction.mjs";
@@ -218,20 +219,11 @@ export function mount(root,data,refresh,filters={},simulate){
  }
 
  let reviewing=false,reportKey='';
- function cleanReport(matches){
-   const cash=reportKey==='received';
-   const headers=cash?['Date','Branch','Receipt','Customer','Booking','Mode','Net received','Fabric profit','Stitching profit']:['Booking','Customer','Date','Status','Bill','Paid','Remaining'];
-   const cells=(values,head=false)=>values.map((v,i)=>'<span data-label="'+headers[i]+'">'+(head?'':i===0?'▸ ':'')+esc(v)+'</span>').join('');
-   return '<div class="wideReport '+(cash?'cashRows':'saleRows')+'"><div class="reportHead">'+cells(headers,true)+'</div>'+
-    matches.slice(0,limit).map(r=>{
-      const values=cash?[r[0],r[1],r[11],r[3],r[2],r[5],r[6],r[7],r[8]]:[r[0],r[1],r[5],r[7].split(' / ')[0],r[8],r[9],r[13]];
-      const more=cash?[['Full reference',r[4]],['Phone',r[12]],['Measurement',r[13]],['Review',r[10]]]:
-        [['Branch',r[4]],['Phone',r[2]],['Measurement',r[3]],['Age (days)',r[6]],['Udhar',r[10]],['At shop',r[11]],['Review',r[12]]];
-      return '<details><summary>'+cells(values)+'</summary><div class="extraInfo">'+more.filter(x=>x[1]!==''&&x[1]!=null).map(([l,v])=>'<span><small>'+l+'</small><bdi>'+esc(v)+'</bdi></span>').join('')+'</div></details>';
-    }).join('')+'</div>';
- }
+
  let oldMatches=[];
+ let fullReport=null;
  function show(k){
+  fullReport=null;
   reportKey=k;
   const z=stats,d=root.querySelector('dialog');
   investigating=k==='owner';reviewing=k==='review'||k==='clearedAlerts';
@@ -303,6 +295,7 @@ export function mount(root,data,refresh,filters={},simulate){
     d.querySelector('.netSummary').innerHTML='<b>'+labels[k]+' · '+(k==='units'?quantityFmt(z.units):rs(z[k]))+'</b> &nbsp; '+from+' — '+to;
     d.querySelector('input').placeholder='Search customer or booking';
   }
+  reportHeader(d,k,branch,from,to,today);
   results();if(!d.open)d.showModal();d.scrollTop=0;
  }
  function rosterPanel(g){
@@ -426,7 +419,8 @@ export function mount(root,data,refresh,filters={},simulate){
     return;
   }
   const matching=rows.filter(r=>(age.hidden||r[6]>Number(age.value))&&r.join(' ').toLowerCase().includes(q));
-  d.querySelector('.results').innerHTML='<p>'+matching.length+' records / PKR'+(['received','sales'].includes(reportKey)?' · Select a row for details':'')+'</p>'+(['received','sales'].includes(reportKey)?cleanReport(matching):table(cols,matching.slice(0,limit)))+(matching.length>limit?button('more','Show more'):'');
+  fullReport=()=>renderReport(reportKey,cols,matching,matching.length);
+  d.querySelector('.results').innerHTML=renderReport(reportKey,cols,matching,limit)+(matching.length>limit?button('more','Show more · '+Math.min(limit,matching.length)+' / '+matching.length):'');
  }
  async function changeAlert(el,key){
    if(saving||data.readOnly)return;
@@ -485,6 +479,21 @@ export function mount(root,data,refresh,filters={},simulate){
     from=f.from.value;to=f.to.value;draw();return;
   }
   if(e.type!=='click'||!k)return;
+  if(k==='printList'){
+   const panel=root.querySelector('dialog');
+   let html;
+   if(fullReport){
+     html=fullReport();
+     if(!panel.querySelector('input').value.trim()&&panel.querySelector('.netSummary').textContent.trim()){
+       html='<section>'+panel.querySelector('.netSummary').innerHTML+'</section>'+html;
+     }
+   }else{
+     const prev=limit,box=panel.querySelector('.results'),original=[...box.childNodes];
+     try{limit=Number.MAX_SAFE_INTEGER;results();html=box.innerHTML}
+     finally{limit=prev;box.replaceChildren(...original)}
+   }
+   printReport(panel,html,panel.querySelector('input').value.trim());return;
+  }
   if(k==='oldPrint'&&reportKey==='old'){
     const d=root.querySelector('dialog');
     return printOld(oldMatches,[today,branch||'All branches','Over '+d.querySelector('select').value+' days',d.querySelector('.goFilter').value||'All balances',d.querySelector('input').value.trim()].filter(Boolean).join(' · '));
